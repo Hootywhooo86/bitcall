@@ -3,6 +3,8 @@ package app.bitcall.ui
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Bundle
+import androidx.compose.ui.input.pointer.pointerInput
+import app.bitcall.telecom.ProximityGuard
 import android.telecom.Call
 import android.text.format.DateUtils
 import androidx.activity.ComponentActivity
@@ -70,6 +72,12 @@ import kotlinx.coroutines.delay
 class InCallActivity : ComponentActivity() {
     companion object { const val EXTRA_ANSWER = "answer" }
 
+    private lateinit var proximity: ProximityGuard
+
+    override fun onStart() { super.onStart(); proximity.active(true) }
+    override fun onStop() { proximity.active(false); super.onStop() }
+    override fun onDestroy() { proximity.release(); super.onDestroy() }
+
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         if (intent.getBooleanExtra(EXTRA_ANSWER, false)) CallManager.answer()
@@ -81,6 +89,7 @@ class InCallActivity : ComponentActivity() {
         setShowWhenLocked(true)
         setTurnScreenOn(true)
         enableEdgeToEdge()
+        proximity = ProximityGuard(this)
         setContent {
             BitTheme {
                 val calls by CallManager.calls.collectAsState()
@@ -90,7 +99,15 @@ class InCallActivity : ComponentActivity() {
                 if (primary != null) last = primary
                 LaunchedEffect(primary == null) { if (primary == null) { delay(3200); finish() } }
                 val shown = primary ?: last?.copy(state = Call.STATE_DISCONNECTED)
-                if (shown != null) InCallScreen(shown)
+                if (shown != null) Box(Modifier.fillMaxSize()) {
+                    InCallScreen(shown) { wanted -> proximity.want(wanted) }
+                    // Phones without proximity screen-off: a black screen that swallows touches.
+                    val near by proximity.near.collectAsState()
+                    if (near) Box(
+                        Modifier.fillMaxSize().background(Color.Black)
+                            .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent().changes.forEach { it.consume() } } },
+                    )
+                }
             }
         }
     }
@@ -99,7 +116,7 @@ class InCallActivity : ComponentActivity() {
 private enum class Panel { NONE, KEYPAD, NOTES, CUE, REPLY, AUDIO }
 
 @Composable
-private fun InCallScreen(ui: CallUi) {
+private fun InCallScreen(ui: CallUi, onEarMode: (Boolean) -> Unit) {
     val p = LocalPalette.current
     val s = LocalBitSettings.current
     val context = LocalContext.current
@@ -108,6 +125,12 @@ private fun InCallScreen(ui: CallUi) {
     val hold by CallManager.hold.collectAsState()
     var panel by remember { mutableStateOf(Panel.NONE) }
     val ringing = ui.state == Call.STATE_RINGING
+    // Screen off at the ear: only on the earpiece, during an outgoing/active/held call, and not
+    // while the keypad is open (you're looking at it to press digits).
+    val offHook = ui.state in setOf(Call.STATE_DIALING, Call.STATE_CONNECTING, Call.STATE_ACTIVE, Call.STATE_HOLDING)
+    val onEarpiece = audio.current?.let { it.kind == app.bitcall.telecom.RouteKind.EARPIECE } ?: !audio.speaker
+    val earMode = offHook && onEarpiece && panel != Panel.KEYPAD
+    LaunchedEffect(earMode) { onEarMode(earMode) }
     val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         if (ok) RecorderService.start(context)
     }
