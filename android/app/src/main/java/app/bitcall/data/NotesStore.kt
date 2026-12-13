@@ -53,6 +53,11 @@ object NotesStore {
         persist()
     }
 
+    fun clear() {
+        _memos.value = emptyList()
+        persist()
+    }
+
     private fun persist() {
         val a = JSONArray()
         _memos.value.forEach { m ->

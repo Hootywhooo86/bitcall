@@ -108,3 +108,35 @@ class AudioRouteTest {
         listOf("Pixel Buds Pro", "Galaxy Buds2", "AirPods Pro", "JBL Tune 510BT", "Car Kit").forEach { assertEquals(it, false, P.isWatchName(it)) }
     }
 }
+
+class RecentsExtrasTest {
+    private val day = 86_400_000L
+    private fun e(id: Long, number: String, type: Int, date: Long, dur: Long = 60, name: String? = null) =
+        app.bitcall.data.CallEntry(id, number, name, type, date, dur)
+
+    @Test fun groupsBackToBackCallsFromTheSameNumber() {
+        val now = System.currentTimeMillis()
+        val calls = listOf(
+            e(1, "5551234567", 3, now), e(2, "+1 555 123 4567", 3, now - 1000), e(3, "5559990000", 2, now - 2000),
+            e(4, "5551234567", 1, now - 3000),
+        )
+        val g = app.bitcall.ui.groupRepeats(calls)
+        assertEquals(listOf(2, 1, 1), g.map { it.size })
+    }
+
+    @Test fun wrappedPicksTopCallersAndLongestCall() {
+        val cal = java.util.Calendar.getInstance().apply { set(2026, 5, 1, 12, 0) } // a Monday
+        val t = cal.timeInMillis
+        val calls = listOf(
+            e(1, "1", 2, t, 600, "Mom"), e(2, "1", 1, t + day * 7, 120, "Mom"), e(3, "2", 2, t, 3600, "Grandma"),
+            e(4, "3", 3, t, 0, "Spam"),
+        )
+        val w = app.bitcall.data.WrappedStats.of(calls, 2026)
+        assertEquals(4, w.calls)
+        assertEquals("Mom" to 2, w.top.first())
+        assertEquals("Grandma" to 3600L, w.longest)
+        assertEquals("Monday", w.busiestDay)
+        assertEquals(1, w.missed)
+        assertTrue(w.shareText().contains("Top callers: Mom (2)"))
+    }
+}

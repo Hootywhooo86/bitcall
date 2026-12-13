@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -66,6 +67,15 @@ import kotlinx.coroutines.flow.MutableStateFlow
 class MainActivity : ComponentActivity() {
     /** Number handed to us by a tel: link or ACTION_DIAL. */
     private val incomingDial = MutableStateFlow<String?>(null)
+
+    companion object {
+        const val EXTRA_TAB = "tab"
+        const val EXTRA_NUMBER = "number"
+        const val ACTION_CALL_NUMBER = "app.bitcall.CALL_NUMBER"
+    }
+
+    /** Tab requested by a notification or shortcut ("RECENTS", "CONTACTS"…). */
+    val requestedTab = MutableStateFlow<String?>(null)
 
     private val permissions = buildList {
         add(Manifest.permission.READ_CONTACTS)
@@ -117,7 +127,14 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handle(intent: Intent?) {
-        val data = intent?.data ?: return
+        intent ?: return
+        // Notification "Call back", reminders and home-screen shortcuts dial straight away.
+        if (intent.action == ACTION_CALL_NUMBER) {
+            intent.getStringExtra(EXTRA_NUMBER)?.let { Phone.call(this, it) }
+            return
+        }
+        intent.getStringExtra(EXTRA_TAB)?.let { requestedTab.value = it }
+        val data = intent.data ?: return
         if (data.scheme == "tel") incomingDial.value = data.schemeSpecificPart
     }
 }
@@ -151,10 +168,21 @@ fun Home(activity: MainActivity, incomingDial: MutableStateFlow<String?>) {
     }
     LaunchedEffect(refresh) {
         contacts = ContactsRepo.all(context)
+        // Keep the launcher shortcuts and home-screen widget in step with your favourites.
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching { FavoriteShortcuts.update(context, contacts.filter { it.starred }) }
+            runCatching { FavoritesWidget.refresh(context) }
+        }
         calls = CallLogRepo.recent(context)
     }
     LaunchedEffect(Unit) {
         incomingDial.collect { n -> if (n != null) { digits = n; tab = Tab.KEYPAD; settings = false; incomingDial.value = null } }
+    }
+    LaunchedEffect(Unit) {
+        activity.requestedTab.collect { t ->
+            Tab.entries.firstOrNull { it.name == t }?.let { tab = it; settings = false; details = null }
+            if (t != null) activity.requestedTab.value = null
+        }
     }
     BackHandler(settings) { settings = false }
 
@@ -163,6 +191,7 @@ fun Home(activity: MainActivity, incomingDial: MutableStateFlow<String?>) {
     var recentsSeen by remember { mutableStateOf(seenPrefs.getLong("recents", System.currentTimeMillis())) }
     LaunchedEffect(tab) {
         if (tab == Tab.RECENTS) {
+            app.bitcall.telecom.MissedCalls.cancel(context)
             recentsSeen = System.currentTimeMillis()
             seenPrefs.edit().putLong("recents", recentsSeen).apply()
         }
@@ -224,19 +253,34 @@ fun Home(activity: MainActivity, incomingDial: MutableStateFlow<String?>) {
                 }
             }
         }
+        // Fold inner screen / tablets: keypad stays on the left, the chosen list on the right.
+        val wide = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= 600
+        val shownTab = if (wide && tab == Tab.KEYPAD) Tab.RECENTS else tab
+        @Composable fun pane(t: Tab) = when (t) {
+            Tab.KEYPAD -> DialerScreen(digits, { digits = it }, contacts, onChanged = { refresh++ }, missedNew = newMissed, onOpenRecents = { tab = Tab.RECENTS })
+            Tab.RECENTS -> RecentsScreen(calls, contacts, onChanged = { refresh++ }, onOpen = { details = it })
+            Tab.CONTACTS -> ContactsScreen(contacts, onChanged = { refresh++ }, onOpen = { details = it.id })
+            Tab.VOICEMAIL -> VoicemailScreen()
+        }
+        if (bit.drivingMode) {
+            Box(Modifier.weight(1f)) { DrivingScreen(contacts, calls) }
+            return@Column
+        }
         Box(Modifier.weight(1f)) {
-            when (tab) {
-                Tab.KEYPAD -> DialerScreen(digits, { digits = it }, contacts, onChanged = { refresh++ })
-                Tab.RECENTS -> RecentsScreen(calls, contacts, onChanged = { refresh++ }, onOpen = { details = it })
-                Tab.CONTACTS -> ContactsScreen(contacts, onChanged = { refresh++ }, onOpen = { details = it.id })
-                Tab.VOICEMAIL -> VoicemailScreen()
+            if (wide) Row(Modifier.fillMaxSize()) {
+                Box(Modifier.weight(0.46f)) { pane(Tab.KEYPAD) }
+                // Pixel divider between the panes.
+                Box(Modifier.width(ART_PX).fillMaxHeight().background(p.surface2))
+                Box(Modifier.weight(0.54f)) { pane(shownTab); PixelDissolve(shownTab, p.bg) }
+            } else {
+                pane(tab)
+                PixelDissolve(tab, p.bg)
             }
-            PixelDissolve(tab, p.bg)
             AchievementToast(achievementQueue) { shown -> achievementQueue = achievementQueue - shown }
         }
         Row(Modifier.fillMaxWidth().background(p.surface).padding(vertical = 6.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
-            Tab.entries.forEach { t ->
-                val sel = t == tab
+            Tab.entries.filter { !wide || it != Tab.KEYPAD }.forEach { t ->
+                val sel = t == shownTab
                 Column(
                     Modifier.clickable { tab = t }.padding(8.dp).widthIn(min = 64.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -275,6 +319,8 @@ private fun TopBar(favorites: List<Contact>, onSettings: () -> Unit, onInfo: (Co
             )
         }
         Spacer(Modifier.width(4.dp))
+        // One tap into driving mode.
+        Text("🚗", style = px(16), modifier = Modifier.clickable { app.bitcall.data.Settings.update { it.copy(drivingMode = true) } }.padding(10.dp))
         IconButton(onClick = onSettings) { Icon(Icons.Filled.Settings, "Settings", tint = p.text) }
     }
 }

@@ -30,6 +30,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -62,6 +63,8 @@ enum class Section(val title: String, val icon: String, val group: String) {
     RECORD("Call recording", "●", "Call Assist"),
     THEME("Theme & key colors", "🎨", "General"),
     AUDIO("Call audio & headphones", "🎧", "General"),
+    ACCESS("Accessibility & driving", "🚗", "General"),
+    PRIVACY("Privacy & data", "🔒", "General"),
     SOUNDS("Sounds & ringtone", "♪", "General"),
     DND("Do Not Disturb schedule", "☾", "General"),
     BLOCKED("Blocked numbers", "⊘", "General"),
@@ -202,6 +205,12 @@ private fun SectionBody(section: Section, onChanged: () -> Unit) {
         }
         Section.THEME -> ThemeEditor()
         Section.AI -> AiSettings()
+        Section.ACCESS -> {
+            Toggle("Large text", "Bigger text everywhere in Bitcall", s.largeText) { b, v -> b.copy(largeText = v) }
+            Toggle("Driving mode", "Big favourite buttons and voice dial on the home screen; calls go on speaker unless you're on headphones or car Bluetooth", s.drivingMode) { b, v -> b.copy(drivingMode = v) }
+            Toggle("Assisted dialing", "When you're roaming outside Canada/US, 10-digit numbers get +1 so they still connect", s.assistedDialing) { b, v -> b.copy(assistedDialing = v) }
+        }
+        Section.PRIVACY -> PrivacyPanel(onChanged)
         Section.AUDIO -> {
             Toggle("Auto-switch to headphones", "When headphones connect during a call, the call moves to them", s.autoHeadphones) { b, v -> b.copy(autoHeadphones = v) }
             Info("Watches never get call audio automatically. If Android sends a call to your watch on its own, Bitcall moves it back to your headphones or the phone. You can still pick the watch from 🎧 AUDIO during a call.")
@@ -407,5 +416,60 @@ private fun AiSettings() {
                 }
             }
         }
+    }
+}
+
+/** What Bitcall keeps on this phone, with export and wipe buttons. Nothing is uploaded anywhere. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PrivacyPanel(onChanged: () -> Unit) {
+    val p = LocalPalette.current
+    val s = LocalBitSettings.current
+    val context = LocalContext.current
+    val memos by app.bitcall.data.NotesStore.memos.collectAsState()
+    var confirm by remember { mutableStateOf<String?>(null) }
+    val modelBytes = remember(confirm) {
+        java.io.File(context.getExternalFilesDir(null), "models").listFiles()?.sumOf { it.length() } ?: 0L
+    }
+    Info("Everything below lives only on this phone. Bitcall has no servers and uploads nothing.")
+    Text("📝 Call notes & transcripts: ${memos.size}", style = px(9, p.text), modifier = Modifier.padding(top = 6.dp))
+    Text("● Recordings: ${memos.count { it.recordingUri != null }} (in Recordings/Bitcall)", style = px(9, p.text), modifier = Modifier.padding(top = 6.dp))
+    Text("🧠 AI models: %.1f GB".format(modelBytes / 1e9), style = px(9, p.text), modifier = Modifier.padding(top = 6.dp))
+    Text("👾 Spam list: ${s.spamNumbers.size} numbers · ⚡ Speed dials: ${s.speedDial.size}", style = px(9, p.text), modifier = Modifier.padding(top = 6.dp))
+    FlowRow(Modifier.padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        PixelChip("📤 EXPORT CONTACTS (.vcf)", false) { exportContacts(context) }
+        PixelChip("🗑 DELETE NOTES", false) { confirm = "notes" }
+        PixelChip("🗑 DELETE AI MODELS", false) { confirm = "models" }
+    }
+    confirm?.let { what ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { confirm = null },
+            containerColor = p.surface,
+            title = { Text(if (what == "notes") "DELETE ALL CALL NOTES?" else "DELETE AI MODELS?", style = px(12, p.bad)) },
+            text = { Text(if (what == "notes") "Notes and transcripts are removed. Recording files stay in your Recordings folder." else "You can download them again any time.", style = px(9, p.text)) },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = {
+                    if (what == "notes") app.bitcall.data.NotesStore.clear()
+                    else java.io.File(context.getExternalFilesDir(null), "models").deleteRecursively()
+                    confirm = null; onChanged()
+                }) { Text("DELETE", style = px(10, p.bad)) }
+            },
+            dismissButton = { androidx.compose.material3.TextButton(onClick = { confirm = null }) { Text("CANCEL", style = px(10, p.dim)) } },
+        )
+    }
+}
+
+/** Every contact as one .vcf file, to save to Drive or send anywhere as a backup. */
+private fun exportContacts(context: android.content.Context) {
+    runCatching {
+        val keys = context.contentResolver.query(
+            android.provider.ContactsContract.Contacts.CONTENT_URI, arrayOf(android.provider.ContactsContract.Contacts.LOOKUP_KEY), null, null, null,
+        )?.use { c -> buildList { while (c.moveToNext()) c.getString(0)?.let(::add) } }.orEmpty()
+        if (keys.isEmpty()) return
+        val uri = android.net.Uri.withAppendedPath(android.provider.ContactsContract.Contacts.CONTENT_MULTI_VCARD_URI, android.net.Uri.encode(keys.joinToString(":")))
+        context.startActivity(Intent.createChooser(
+            Intent(Intent.ACTION_SEND).setType("text/x-vcard").putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),
+            "Back up ${keys.size} contacts",
+        ))
     }
 }

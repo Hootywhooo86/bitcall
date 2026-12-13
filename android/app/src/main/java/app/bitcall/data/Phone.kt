@@ -24,8 +24,9 @@ object Phone {
 
     fun call(context: Context, number: String) {
         if (number.isBlank()) return
+        val dial = assisted(context, number)
         val uri = if (number == "voicemail") Uri.fromParts("voicemail", "", null)
-        else Uri.fromParts("tel", number, null)
+        else Uri.fromParts("tel", dial, null)
         if (context.checkSelfPermission(Manifest.permission.CALL_PHONE) != PackageManager.PERMISSION_GRANTED) return
         context.getSystemService(TelecomManager::class.java).placeCall(uri, Bundle())
     }
@@ -46,5 +47,19 @@ object Phone {
         if (number.filter { it.isDigit() }.contains(digits)) return true
         val words = t9(name).split(' ').filter { it.isNotEmpty() }
         return words.any { it.startsWith(digits) } || t9(name).replace(" ", "").startsWith(digits)
+    }
+
+    /**
+     * Assisted dialing: while roaming outside Canada/US, a 10-digit home number gets +1 so it
+     * still connects (the way Google's dialer does it).
+     */
+    fun assisted(context: Context, number: String): String {
+        if (!Settings.now.assistedDialing || number.startsWith("+") || number.startsWith("*") || number.startsWith("#")) return number
+        val digits = number.filter { it.isDigit() }
+        if (digits.length != 10) return number
+        val tm = context.getSystemService(android.telephony.TelephonyManager::class.java) ?: return number
+        val home = tm.simCountryIso.lowercase()
+        val here = tm.networkCountryIso.lowercase()
+        return if (home in setOf("ca", "us") && here.isNotEmpty() && here !in setOf("ca", "us")) "+1$digits" else number
     }
 }

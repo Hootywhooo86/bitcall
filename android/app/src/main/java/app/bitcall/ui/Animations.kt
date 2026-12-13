@@ -186,7 +186,7 @@ fun BoxScope.ReadyGo(trigger: Boolean) {
  * length and the XP it earned, counting up.
  */
 @Composable
-fun CallOverCard(name: String, photoUri: String?, enemy: Boolean, seconds: Long, incoming: Boolean) {
+fun CallOverCard(name: String, photoUri: String?, enemy: Boolean, seconds: Long, incoming: Boolean, reason: String? = null) {
     val p = LocalPalette.current
     val xp = when {
         seconds <= 0 -> 0
@@ -205,6 +205,8 @@ fun CallOverCard(name: String, photoUri: String?, enemy: Boolean, seconds: Long,
             Text("👋 BYE!", style = px(10, p.dim), modifier = Modifier.padding(top = 8.dp))
             Text(if (seconds > 0) "CALL OVER" else "NO ANSWER", style = px(18, p.text, glow = p.accent), modifier = Modifier.padding(top = 6.dp))
             if (seconds > 0) Text(android.text.format.DateUtils.formatElapsedTime(seconds), style = px(12, p.dim), modifier = Modifier.padding(top = 4.dp))
+            // Why it failed, in Android's words: "Busy", "Number not in service", "No signal"…
+            reason?.let { Text("⚠ $it", style = px(11, p.bad), textAlign = TextAlign.Center, modifier = Modifier.padding(top = 6.dp)) }
             if (xp > 0) Text("+${counted.value.roundToInt()} XP", style = px(16, p.good, glow = p.good), modifier = Modifier.padding(top = 8.dp))
         }
     }
@@ -475,4 +477,38 @@ fun CoinRefresh(onRefresh: () -> Unit, content: @Composable () -> Unit) {
             }
         },
     ) { content() }
+}
+
+
+/**
+ * Bit, the keypad mascot. Sleeps (Zzz) with no missed calls, waves a sign with the count when
+ * there are some, and panics (shaking, sweat drops) at 5 or more. Tap to open Recents.
+ */
+@Composable
+fun Mascot(missed: Int, onTap: () -> Unit) {
+    val p = LocalPalette.current
+    val t = rememberInfiniteTransition(label = "mascot")
+    val beat by t.animateFloat(0f, 1f, infiniteRepeatable(tween(if (missed >= 5) 260 else 1400, easing = LinearEasing)), label = "b")
+    val panic = missed >= 5
+    Column(
+        Modifier.clickable(onClick = onTap).padding(bottom = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        val bubble = when {
+            missed == 0 -> "z" + "z".repeat((beat * 3).toInt()) + "…"
+            panic -> "$missed MISSED CALLS!!"
+            else -> "$missed missed call" + if (missed > 1) "s" else ""
+        }
+        Text(bubble, style = px(if (missed == 0) 10 else 9, if (panic) p.bad else p.dim),
+            modifier = Modifier.offset(y = if (missed == 0) (-4 * beat).dp else 0.dp))
+        val bob = when {
+            panic -> if (beat < 0.5f) -2 else 2
+            missed == 0 -> if (beat < 0.5f) 0 else 1   // slow sleepy breathing
+            else -> if (beat < 0.25f) -4 else 0       // little hop to get your attention
+        }
+        Box(Modifier.padding(top = 4.dp).offset(x = if (panic) bob.dp else 0.dp, y = if (panic) 0.dp else bob.dp)) {
+            PixelAvatar("Bit the mascot", null, 64.dp)
+            if (panic) Text("💦", style = px(9), modifier = Modifier.align(Alignment.TopEnd).offset(x = 8.dp, y = (-4).dp))
+        }
+    }
 }

@@ -3,6 +3,7 @@ package app.bitcall.ui
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Bundle
+import androidx.compose.foundation.layout.width
 import androidx.compose.ui.input.pointer.pointerInput
 import app.bitcall.telecom.ProximityGuard
 import android.telecom.Call
@@ -37,6 +38,8 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -93,12 +96,14 @@ class InCallActivity : ComponentActivity() {
         setContent {
             BitTheme {
                 val calls by CallManager.calls.collectAsState()
-                val primary = calls.firstOrNull { it.state != Call.STATE_DISCONNECTED }
-                // Keep the last call on screen for a moment so "CALL ENDED · 4:12" is visible.
+                val primary = app.bitcall.telecom.CallOrder.primary(calls)
+                // Keep the last call on screen for a moment so the "CALL OVER" card (with the
+                // reason, if it failed) is visible.
                 var last by remember { mutableStateOf<CallUi?>(null) }
+                val ended by CallManager.lastEnded.collectAsState()
                 if (primary != null) last = primary
                 LaunchedEffect(primary == null) { if (primary == null) { delay(3200); finish() } }
-                val shown = primary ?: last?.copy(state = Call.STATE_DISCONNECTED)
+                val shown = primary ?: (ended?.takeIf { it.call === last?.call } ?: last?.copy(state = Call.STATE_DISCONNECTED))
                 if (shown != null) Box(Modifier.fillMaxSize()) {
                     InCallScreen(shown) { wanted -> proximity.want(wanted) }
                     // Phones without proximity screen-off: a black screen that swallows touches.
@@ -147,7 +152,7 @@ private fun InCallScreen(ui: CallUi, onEarMode: (Boolean) -> Unit) {
     if (ui.state == Call.STATE_DISCONNECTED) {
         val secs = remember { if (ui.connectTime > 0) (System.currentTimeMillis() - ui.connectTime) / 1000 else 0L }
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            CallOverCard(ui.name ?: Phone.pretty(ui.number), ui.photoUri, ui.enemy, secs, ui.incoming)
+            CallOverCard(ui.name ?: Phone.pretty(ui.number), ui.photoUri, ui.enemy, secs, ui.incoming, ui.endReason)
         }
         return
     }
@@ -161,8 +166,9 @@ private fun InCallScreen(ui: CallUi, onEarMode: (Boolean) -> Unit) {
 
     Box(Modifier.fillMaxSize()) {
     if (ringing && ui.enemy) SirenOverlay()
+    // On the Fold's inner screen the call UI stays a comfortable phone width, centred.
     Column(
-        Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(horizontal = 16.dp),
+        Modifier.fillMaxSize().wrapContentWidth().widthIn(max = 560.dp).statusBarsPadding().navigationBarsPadding().padding(horizontal = 16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         val dialing = ui.state in setOf(Call.STATE_DIALING, Call.STATE_CONNECTING, Call.STATE_NEW, Call.STATE_SELECT_PHONE_ACCOUNT)
@@ -184,12 +190,30 @@ private fun InCallScreen(ui: CallUi, onEarMode: (Boolean) -> Unit) {
         if (ui.name != null) Text(Phone.pretty(ui.number), style = px(11, p.dim), modifier = Modifier.padding(top = 8.dp))
         if (ui.enemy) Row(Modifier.padding(top = 10.dp)) { EnemyBadge(); Text("  BOSS LEVEL: POSSIBLE SPAM", style = px(8, p.bad)) }
         ui.policyNote?.let { Text(it, style = px(8, p.dim), modifier = Modifier.padding(top = 6.dp)) }
+        if (ringing && !ui.enemy) {
+            // Why they might be calling: what the phone knows (notes, calendar, last call).
+            var reason by remember(ui.number) { mutableStateOf<String?>(null) }
+            LaunchedEffect(ui.number) {
+                reason = app.bitcall.assist.MagicCue.cues(context, ui.number).firstOrNull { !it.startsWith("No cues") && !it.startsWith("✉") }
+            }
+            reason?.let { Text("💡 $it", style = px(9, p.accent), textAlign = TextAlign.Center, modifier = Modifier.padding(top = 8.dp)) }
+        }
         Text(statusText(ui) + if (dialing) dots() else "", style = px(12, p.accent), modifier = Modifier.padding(top = 10.dp))
         if (recording) Text("● REC", style = px(10, p.bad), modifier = Modifier.padding(top = 8.dp))
         audio.current?.takeIf { it.kind != app.bitcall.telecom.RouteKind.EARPIECE }?.let { r ->
             Text("${r.icon} ${r.name.uppercase()}", style = px(10, p.good), modifier = Modifier.padding(top = 8.dp))
         }
 
+        MultiCallStrip()
+        if (ui.state == Call.STATE_SELECT_PHONE_ACCOUNT && ui.accounts.isNotEmpty()) SimPicker(ui.accounts)
+        val postDial by CallManager.postDialWait.collectAsState()
+        postDial?.let { rest ->
+            Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Send \"$rest\"?", style = px(10, p.text))
+                PixelChip("▶ SEND", true) { CallManager.sendPostDial(true) }
+                PixelChip("✕", false) { CallManager.sendPostDial(false) }
+            }
+        }
         when (hold) {
             HoldState.LISTENING -> {
                 HoldSprite(humanFound = false)
@@ -280,6 +304,10 @@ private fun InCallScreen(ui: CallUi, onEarMode: (Boolean) -> Unit) {
                     }
                 })
                 add(Triple("🗒 NOTES", panel == Panel.NOTES) { panel = if (panel == Panel.NOTES) Panel.NONE else Panel.NOTES })
+                add(Triple("➕ ADD CALL", false) {
+                    context.startActivity(android.content.Intent(context, MainActivity::class.java).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+                })
+                if (ui.canMerge) add(Triple("🔀 MERGE", false) { CallManager.merge() })
                 if (s.holdForMe) add(Triple("⏳ HOLD FOR ME", hold != HoldState.OFF) {
                     if (hold == HoldState.OFF) CallManager.startHoldForMe() else CallManager.stopHoldForMe()
                 })
@@ -429,4 +457,65 @@ private fun dots(): String {
     var n by remember { mutableStateOf(0) }
     LaunchedEffect(Unit) { while (true) { delay(400); n = (n + 1) % 4 } }
     return ".".repeat(n)
+}
+
+/** Call waiting card and the "on hold" strip with Swap, shown under the caller. */
+@Composable
+private fun MultiCallStrip() {
+    val p = LocalPalette.current
+    val calls by CallManager.calls.collectAsState()
+    val waiting = app.bitcall.telecom.CallOrder.waiting(calls)
+    val held = app.bitcall.telecom.CallOrder.held(calls)
+    waiting?.let { w ->
+        Card(Modifier.fillMaxWidth().padding(top = 12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                PixelAvatar(w.name ?: w.number, w.photoUri, 40.dp, w.enemy)
+                Column(Modifier.padding(start = 10.dp).weight(1f)) {
+                    Text("📞 CALL WAITING", style = px(8, p.accent))
+                    Text(w.name ?: Phone.pretty(w.number), style = px(12, p.text))
+                }
+            }
+            Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                PixelChip("HOLD + ANSWER", true) { CallManager.answerWaiting(endCurrent = false) }
+                PixelChip("END + ANSWER", false) { CallManager.answerWaiting(endCurrent = true) }
+                PixelChip("✕", false) { CallManager.declineWaiting() }
+            }
+        }
+    }
+    held?.let { h ->
+        Row(
+            Modifier.fillMaxWidth().padding(top = 10.dp).clip(pixelShape()).background(p.surface2).padding(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("⏸ ON HOLD: ${h.name ?: Phone.pretty(h.number)}", style = px(9, p.text), modifier = Modifier.weight(1f))
+            PixelChip("🔁 SWAP", false) { CallManager.swap() }
+            Spacer(Modifier.width(6.dp))
+            PixelChip("END", false) { CallManager.endCall(h) }
+        }
+    }
+}
+
+/** Dual SIM with no default line: pick which SIM/eSIM this call goes out on. */
+@Composable
+private fun SimPicker(accounts: List<android.telecom.PhoneAccountHandle>) {
+    val p = LocalPalette.current
+    val context = LocalContext.current
+    var remember by remember { mutableStateOf(false) }
+    val telecom = context.getSystemService(android.telecom.TelecomManager::class.java)
+    Card(Modifier.fillMaxWidth().padding(top = 12.dp)) {
+        Text("CALL WITH WHICH LINE?", style = px(9, p.accent))
+        accounts.forEachIndexed { i, h ->
+            @Suppress("MissingPermission")
+            val acct = runCatching { telecom.getPhoneAccount(h) }.getOrNull()
+            val label = acct?.label?.toString() ?: "SIM ${i + 1}"
+            val sub = acct?.address?.schemeSpecificPart?.let { Phone.pretty(it) }.orEmpty()
+            PixelButton(p.surface2, Modifier.fillMaxWidth().padding(top = 8.dp), onClick = { CallManager.chooseAccount(h, remember) }) {
+                Text("📶 $label  $sub", style = px(11, p.text), modifier = Modifier.padding(14.dp))
+            }
+        }
+        Row(Modifier.padding(top = 8.dp).clickable { remember = !remember }, verticalAlignment = Alignment.CenterVertically) {
+            Text(if (remember) "☑" else "☐", style = px(12, p.accent))
+            Text("  Always use this line", style = px(9, p.text))
+        }
+    }
 }

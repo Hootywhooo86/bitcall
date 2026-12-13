@@ -34,6 +34,12 @@ data class BitSettings(
     val googleAccount: String? = null,
     // Call audio
     val autoHeadphones: Boolean = true,
+    val assistedDialing: Boolean = true,
+    val largeText: Boolean = false,
+    val drivingMode: Boolean = false,
+    // Per-contact chiptune (index into ChipSound.TUNES) and sprite colour, keyed by contact name.
+    val contactTunes: Map<String, Int> = emptyMap(),
+    val contactColors: Map<String, Long> = emptyMap(),
     val neverAutoAudio: Set<String> = emptySet(), // device names that never get audio automatically
     // On-device AI: off until the user opts in after install.
     val aiMode: String = "OFF", // OFF | FAST | FULL
@@ -99,6 +105,15 @@ object Settings {
             spamNumbers = prefs.getStringSet("spamNumbers", d.spamNumbers)!!.toSet(),
             googleAccount = prefs.getString("googleAccount", null),
             autoHeadphones = prefs.getBoolean("autoHeadphones", d.autoHeadphones),
+            assistedDialing = prefs.getBoolean("assistedDialing", d.assistedDialing),
+            largeText = prefs.getBoolean("largeText", d.largeText),
+            drivingMode = prefs.getBoolean("drivingMode", d.drivingMode),
+            contactTunes = prefs.getString("contactTunes", null)?.let { j ->
+                JSONObject(j).let { o -> o.keys().asSequence().associateWith { o.getInt(it) } }
+            } ?: d.contactTunes,
+            contactColors = prefs.getString("contactColors", null)?.let { j ->
+                JSONObject(j).let { o -> o.keys().asSequence().associateWith { o.getLong(it) } }
+            } ?: d.contactColors,
             neverAutoAudio = prefs.getStringSet("neverAutoAudio", d.neverAutoAudio)!!.toSet(),
             aiMode = prefs.getString("aiMode", d.aiMode)!!,
             aiAsked = prefs.getBoolean("aiAsked", d.aiAsked),
@@ -131,6 +146,11 @@ object Settings {
             .putStringSet("spamNumbers", s.spamNumbers)
             .putString("googleAccount", s.googleAccount)
             .putBoolean("autoHeadphones", s.autoHeadphones)
+            .putBoolean("assistedDialing", s.assistedDialing)
+            .putBoolean("largeText", s.largeText)
+            .putBoolean("drivingMode", s.drivingMode)
+            .putString("contactTunes", JSONObject(s.contactTunes).toString())
+            .putString("contactColors", JSONObject(s.contactColors).toString())
             .putStringSet("neverAutoAudio", s.neverAutoAudio)
             .putString("aiMode", s.aiMode)
             .putBoolean("aiAsked", s.aiAsked)

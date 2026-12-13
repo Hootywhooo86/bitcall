@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -73,6 +74,7 @@ fun RecentsScreen(calls: List<CallEntry>, contacts: List<Contact>, onChanged: ()
     var filter by remember { mutableStateOf(RecentFilter.ALL) }
     var expanded by remember { mutableStateOf<Long?>(null) }
     var addNumber by remember { mutableStateOf<String?>(null) }
+    var confirmClear by remember { mutableStateOf(false) }
     val memos by NotesStore.memos.collectAsState()
     val stats = remember(calls) { CallLogRepo.stats(calls) }
     val photos = remember(contacts) { contacts.flatMap { c -> c.numbers.map { Phone.key(it) to c.photoUri } }.toMap() }
@@ -86,8 +88,21 @@ fun RecentsScreen(calls: List<CallEntry>, contacts: List<Contact>, onChanged: ()
         calls.map { it.number }.distinct().associateWith { BitAi.spamScore(it, Phone.key(it) in known, calls) }
     }
     val nudges = remember(contacts, calls) { BitAi.nudges(contacts, calls) }
-    val shown = remember(calls, filter, s.spamNumbers, asked, scores) {
-        val base = asked?.let { BitAi.apply(it, calls) } ?: calls
+    val shown = remember(calls, filter, s.spamNumbers, asked, scores, memos) {
+        val q = asked
+        val base = when {
+            q == null -> calls
+            // Nothing the parser understood: search your call notes and transcripts instead.
+            q.name == null && q.types.isEmpty() && q.sinceDays == null && q.untilDays == null -> {
+                val words = question.lowercase().split(' ').filter { it.length > 2 }
+                calls.filter { e ->
+                    val m = NotesStore.match(e.number, e.date) ?: return@filter false
+                    val text = (m.notes + " " + m.transcript).lowercase()
+                    words.isNotEmpty() && words.all { it in text }
+                }
+            }
+            else -> BitAi.apply(q, calls)
+        }
         when (filter) {
             RecentFilter.ALL -> base
             RecentFilter.MISSED -> base.filter { it.missed }
@@ -108,7 +123,7 @@ fun RecentsScreen(calls: List<CallEntry>, contacts: List<Contact>, onChanged: ()
 
     CoinRefresh(onRefresh = onChanged) {
     LazyColumn(Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
-        item { XpCard(stats) }
+        item { XpCard(stats, calls) }
         nudges.forEach { n -> item { Text("💌 $n", style = px(8, p.accent), modifier = Modifier.padding(top = 10.dp)) } }
         item {
             OutlinedTextField(
@@ -122,25 +137,86 @@ fun RecentsScreen(calls: List<CallEntry>, contacts: List<Contact>, onChanged: ()
                 modifier = Modifier.clickable { asked = null; question = "" }.padding(vertical = 8.dp))
         }
         item {
-            Row(Modifier.padding(vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.padding(vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 RecentFilter.entries.forEach { f -> PixelChip(f.label, f == filter) { filter = f } }
+                Spacer(Modifier.weight(1f))
+                if (calls.isNotEmpty()) Text("🗑", style = px(14, p.dim), modifier = Modifier.clickable { confirmClear = true }.padding(8.dp))
             }
         }
         if (shown.isEmpty()) item {
             Text(if (filter == RecentFilter.MISSED) "No missed calls. Nice." else "Nothing here yet.", style = px(9, p.dim), modifier = Modifier.padding(16.dp))
         }
-        items(shown, key = { it.id }) { e ->
+        // Back-to-back calls with the same number collapse into one row: "Mom (3)".
+        val groups = groupRepeats(shown)
+        items(groups, key = { it.first().id }) { g ->
+            val e = g.first()
             val memo = remember(memos, e) { NotesStore.match(e.number, e.date) }
-            RecentRow(e, photos[Phone.key(e.number)], memo != null, scores[e.number] ?: 0, expanded == e.id) { expanded = if (expanded == e.id) null else e.id }
+            SwipeRow(e.number) {
+                RecentRow(e, photos[Phone.key(e.number)], memo != null, scores[e.number] ?: 0, expanded == e.id, g.size) { expanded = if (expanded == e.id) null else e.id }
+            }
             if (expanded == e.id) RecentDetails(e, memo, contactIds[Phone.key(e.number)], onOpen, onAdd = { addNumber = e.number }, onChanged = onChanged)
         }
     }
     }
     addNumber?.let { n -> AddContactDialog(n, onDismiss = { addNumber = null }, onSaved = { addNumber = null; onChanged() }) }
+    if (confirmClear) androidx.compose.material3.AlertDialog(
+        onDismissRequest = { confirmClear = false },
+        containerColor = p.surface,
+        title = { Text("CLEAR ALL CALL HISTORY?", style = px(12, p.bad)) },
+        text = { Text("Every call in Recents is removed from this phone. Notes and recordings stay.", style = px(9, p.text)) },
+        confirmButton = {
+            androidx.compose.material3.TextButton(onClick = {
+                confirmClear = false
+                runCatching { context.contentResolver.delete(CallLog.Calls.CONTENT_URI, null, null) }
+                onChanged()
+            }) { Text("CLEAR", style = px(10, p.bad)) }
+        },
+        dismissButton = { androidx.compose.material3.TextButton(onClick = { confirmClear = false }) { Text("CANCEL", style = px(10, p.dim)) } },
+    )
+}
+
+/** Consecutive calls with the same number become one group (newest first). */
+fun groupRepeats(calls: List<CallEntry>): List<List<CallEntry>> {
+    val out = mutableListOf<MutableList<CallEntry>>()
+    for (e in calls) {
+        val last = out.lastOrNull()
+        if (last != null && Phone.key(last.first().number) == Phone.key(e.number) && Phone.key(e.number).isNotEmpty()) last += e
+        else out += mutableListOf(e)
+    }
+    return out
+}
+
+/** Swipe right to call, left to text; the row springs back either way. */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+private fun SwipeRow(number: String, content: @Composable () -> Unit) {
+    val p = LocalPalette.current
+    val context = LocalContext.current
+    val state = androidx.compose.material3.rememberSwipeToDismissBoxState(confirmValueChange = { v ->
+        when (v) {
+            androidx.compose.material3.SwipeToDismissBoxValue.StartToEnd -> Phone.call(context, number)
+            androidx.compose.material3.SwipeToDismissBoxValue.EndToStart -> context.startActivity(
+                Intent(Intent.ACTION_SENDTO, Uri.fromParts("smsto", number, null)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+            else -> {}
+        }
+        false // never actually dismiss: it's an action, not a delete
+    })
+    androidx.compose.material3.SwipeToDismissBox(
+        state = state,
+        backgroundContent = {
+            val toRight = state.dismissDirection == androidx.compose.material3.SwipeToDismissBoxValue.StartToEnd
+            Row(
+                Modifier.fillMaxSize().clip(pixelShape()).background(if (toRight) p.good else p.accent).padding(horizontal = 20.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = if (toRight) Arrangement.Start else Arrangement.End,
+            ) { Text(if (toRight) "📞 CALL" else "💬 TEXT", style = px(11, Color.White)) }
+        },
+    ) { Box(Modifier.background(p.bg)) { content() } }
 }
 
 @Composable
-private fun RecentRow(e: CallEntry, photo: String?, hasMemo: Boolean, score: Int, open: Boolean, onClick: () -> Unit) {
+private fun RecentRow(e: CallEntry, photo: String?, hasMemo: Boolean, score: Int, open: Boolean, count: Int = 1, onClick: () -> Unit) {
     val p = LocalPalette.current
     val enemy = Phone.isSpam(e.number) || score >= 70
     val (icon, color) = when (e.type) {
@@ -159,7 +235,7 @@ private fun RecentRow(e: CallEntry, photo: String?, hasMemo: Boolean, score: Int
         Column(Modifier.weight(1f).padding(start = 12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    e.name ?: Phone.pretty(e.number), style = px(10, if (e.missed) p.bad else p.text),
+                    (e.name ?: Phone.pretty(e.number)) + if (count > 1) " ($count)" else "", style = px(10, if (e.missed) p.bad else p.text),
                     maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false),
                 )
                 if (enemy) EnemyBadge(Modifier.padding(start = 6.dp))
@@ -182,6 +258,16 @@ private fun RecentDetails(e: CallEntry, memo: app.bitcall.data.CallMemo?, contac
     Column(Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, bottom = 12.dp)) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             PixelChip("📞 CALL", false) { Phone.call(context, e.number) }
+            PixelChip("⏰ 1 HR", false) {
+                app.bitcall.telecom.ReminderReceiver.schedule(context, e.number, e.name ?: Phone.pretty(e.number), 60)
+                android.widget.Toast.makeText(context, "I'll remind you to call back in an hour", android.widget.Toast.LENGTH_SHORT).show()
+            }
+            if (contactId == null) PixelChip("🔎 LOOK UP", false) {
+                // Reverse lookup: search the web for who owns this number.
+                runCatching {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=" + Uri.encode("\"" + Phone.pretty(e.number) + "\" phone"))).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                }
+            }
             if (contactId != null) PixelChip("👤 DETAILS", false) { onOpen(contactId) }
             PixelChip("💬 TEXT", false) {
                 context.startActivity(Intent(Intent.ACTION_SENDTO, Uri.fromParts("smsto", e.number, null)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -237,7 +323,7 @@ private fun play(context: Context, uri: Uri, onDone: () -> Unit): MediaPlayer? =
 /** Fun stats: XP for calling, a level bar, streaks and unlockable badges. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun XpCard(stats: app.bitcall.data.CallStats) {
+private fun XpCard(stats: app.bitcall.data.CallStats, calls: List<CallEntry>) {
     val p = LocalPalette.current
     val context = LocalContext.current
     var open by remember { mutableStateOf(false) }
@@ -247,6 +333,8 @@ private fun XpCard(stats: app.bitcall.data.CallStats) {
     val fill by animateFloatAsState(target, tween(1200, easing = FastOutSlowInEasing), label = "xp")
     // LEVEL UP! when the level is higher than the last one this phone saw.
     var levelUp by remember { mutableStateOf(false) }
+    var showWrapped by remember { mutableStateOf(false) }
+    if (showWrapped) WrappedDialog(app.bitcall.data.WrappedStats.of(calls)) { showWrapped = false }
     LaunchedEffect(stats.level) {
         val prefs = context.getSharedPreferences("xp", android.content.Context.MODE_PRIVATE)
         val last = prefs.getInt("level", 0)
@@ -279,6 +367,7 @@ private fun XpCard(stats: app.bitcall.data.CallStats) {
                 "CALLS MADE  ${stats.made}\nANSWERED    ${stats.answered}\nMISSED      ${stats.missed}\nTALK TIME   ${stats.talkMinutes} MIN",
                 style = px(8, p.dim), modifier = Modifier.padding(top = 12.dp),
             )
+            Row(Modifier.padding(top = 10.dp)) { PixelChip("🎁 YOUR YEAR", false) { showWrapped = true } }
             FlowRow(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 stats.badges.forEach { Text(it, style = px(7, p.text), modifier = Modifier.padding(vertical = 4.dp).clip(pixelShape(2.dp)).background(p.surface2).padding(6.dp)) }
             }
@@ -346,4 +435,40 @@ private fun TranscribeRecording(memo: app.bitcall.data.CallMemo, uri: String) {
             }
         }
     }
+}
+
+/** Call Wrapped: the year in calls, as a pixel card you can share. */
+@Composable
+private fun WrappedDialog(w: app.bitcall.data.Wrapped, onDismiss: () -> Unit) {
+    val p = LocalPalette.current
+    val context = LocalContext.current
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = p.surface,
+        title = { Text("🎁 YOUR ${w.year} IN CALLS", style = px(14, p.accent, glow = p.accent)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("${w.calls} CALLS · ${w.minutes} MIN TALKING", style = px(12, p.text))
+                if (w.top.isNotEmpty()) {
+                    Text("TOP CALLERS", style = px(8, p.dim))
+                    w.top.forEachIndexed { i, (name, n) ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(listOf("🥇", "🥈", "🥉")[i], style = px(12))
+                            PixelAvatar(name, null, 32.dp)
+                            Text("  $name · $n calls", style = px(10, p.text))
+                        }
+                    }
+                }
+                w.longest?.let { Text("🐉 LONGEST: ${it.first}, ${it.second / 60} min", style = px(10, p.text)) }
+                w.busiestDay?.let { Text("📅 BUSIEST DAY: ${it.uppercase()}", style = px(10, p.text)) }
+                Text("📵 MISSED: ${w.missed}", style = px(10, p.dim))
+            }
+        },
+        confirmButton = {
+            androidx.compose.material3.TextButton(onClick = {
+                context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, w.shareText()), "Share your year"))
+            }) { Text("📤 SHARE", style = px(10, p.accent)) }
+        },
+        dismissButton = { androidx.compose.material3.TextButton(onClick = onDismiss) { Text("CLOSE", style = px(10, p.dim)) } },
+    )
 }

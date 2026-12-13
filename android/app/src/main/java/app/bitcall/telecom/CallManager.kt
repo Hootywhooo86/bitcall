@@ -31,6 +31,14 @@ data class CallUi(
     val connectTime: Long,
     val enemy: Boolean,
     val policyNote: String?,
+    /** Conference host: merged calls hang off it. */
+    val isConference: Boolean = false,
+    val canMerge: Boolean = false,
+    val canSwap: Boolean = false,
+    /** Dual SIM with no default: the lines Android wants us to choose between. */
+    val accounts: List<android.telecom.PhoneAccountHandle> = emptyList(),
+    /** Text Android gives for why the call ended ("Busy", "Number not in service"…), if unusual. */
+    val endReason: String? = null,
 )
 
 enum class RouteKind { EARPIECE, SPEAKER, WIRED, BLUETOOTH, OTHER }
@@ -82,11 +90,31 @@ object CallManager {
     private val decisions = HashMap<Call, CallPolicy.Decision>()
     private var transcriber: Transcriber? = null
 
-    val primary: CallUi? get() = _calls.value.firstOrNull { it.state != Call.STATE_DISCONNECTED }
+    /**
+     * The call the screen is about: the one you're talking on, else one being dialled, else one
+     * ringing, else one on hold. A second call ringing in while you talk is [waiting] instead.
+     */
+    val primary: CallUi? get() = CallOrder.primary(_calls.value)
+    val waiting: CallUi? get() = CallOrder.waiting(_calls.value)
+    val held: CallUi? get() = CallOrder.held(_calls.value)
+
+    /** Voice dial said "on speaker": turn speaker on when the call connects. */
+    @Volatile var speakerOnConnect = false
+
+    /** The call that just ended, with Android's reason, for the "CALL OVER" card. */
+    val lastEnded = MutableStateFlow<CallUi?>(null)
+
+    /** Digits after a ";" wait in the dialled number, waiting for you to tap "Send". */
+    val postDialWait = MutableStateFlow<String?>(null)
 
     private val callback = object : Call.Callback() {
         override fun onStateChanged(call: Call, state: Int) = onChanged(call)
         override fun onDetailsChanged(call: Call, details: Call.Details) = refresh()
+        override fun onPostDialWait(call: Call, remainingPostDialSequence: String) {
+            postDialWait.value = remainingPostDialSequence
+        }
+        override fun onConferenceableCallsChanged(call: Call, conferenceableCalls: MutableList<Call>) = refresh()
+        override fun onChildrenChanged(call: Call, children: MutableList<Call>) = refresh()
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -124,7 +152,17 @@ object CallManager {
 
     private fun startRinging(call: Call) {
         if (!ringing.add(call)) return
-        Ringer.start(app, decisions[call] ?: return, sessions[call]?.starred == true)
+        // Call waiting: you're already on a call, so a soft double beep instead of the ringtone.
+        if (sessions.keys.any { it !== call && it.state in setOf(Call.STATE_ACTIVE, Call.STATE_HOLDING, Call.STATE_DIALING) }) {
+            scope.launch {
+                while (call.state == Call.STATE_RINGING) {
+                    ChipSound.waitingBeep()
+                    kotlinx.coroutines.delay(3500)
+                }
+            }
+            return
+        }
+        Ringer.start(app, decisions[call] ?: return, sessions[call]?.starred == true, sessions[call]?.name?.let { Settings.now.contactTunes[it] })
         if (sessions[call]?.starred == true && Settings.now.dndAllowFavorites) {
             val nm = app.getSystemService(android.app.NotificationManager::class.java)
             CallTrace.note(
@@ -134,7 +172,36 @@ object CallManager {
         }
     }
 
+    private fun uiOf(c: Call): CallUi {
+        val s = sessions[c]!!
+        val d = decisions[c]
+        val conference = c.details.hasProperty(Call.Details.PROPERTY_CONFERENCE)
+        val others = sessions.keys.filter { it != c && it.parent == null && it.state != Call.STATE_DISCONNECTED }
+        @Suppress("DEPRECATION")
+        val accounts = c.details.intentExtras?.getParcelableArrayList<android.telecom.PhoneAccountHandle>(Call.AVAILABLE_PHONE_ACCOUNTS).orEmpty()
+        val cause = c.details.disconnectCause
+        val reason = when (cause?.code) {
+            null, android.telecom.DisconnectCause.LOCAL, android.telecom.DisconnectCause.REMOTE,
+            android.telecom.DisconnectCause.UNKNOWN, android.telecom.DisconnectCause.MISSED,
+            android.telecom.DisconnectCause.REJECTED, android.telecom.DisconnectCause.CANCELED -> null
+            android.telecom.DisconnectCause.BUSY -> cause.label?.toString()?.ifBlank { null } ?: "Line busy"
+            else -> (cause.description ?: cause.label)?.toString()?.ifBlank { null } ?: "Call failed"
+        }
+        return CallUi(
+            call = c, number = if (conference) "" else s.number,
+            name = if (conference) "Conference (${c.children.size})" else s.name,
+            photoUri = s.photoUri, starred = s.starred,
+            state = c.state, incoming = c.details.callDirection == Call.Details.DIRECTION_INCOMING,
+            connectTime = c.details.connectTimeMillis, enemy = d?.enemy == true, policyNote = d?.reason,
+            isConference = conference,
+            canMerge = others.isNotEmpty() && (c.details.can(Call.Details.CAPABILITY_MERGE_CONFERENCE) || c.conferenceableCalls.isNotEmpty()),
+            canSwap = others.any { it.state == Call.STATE_HOLDING } || c.details.can(Call.Details.CAPABILITY_SWAP_CONFERENCE),
+            accounts = accounts, endReason = reason,
+        )
+    }
+
     fun remove(call: Call) {
+        sessions[call]?.let { lastEnded.value = uiOf(call).copy(state = Call.STATE_DISCONNECTED) }
         call.unregisterCallback(callback)
         sessions.remove(call)?.let(::finish)
         decisions.remove(call)
@@ -162,6 +229,8 @@ object CallManager {
             })
         }
         if (call.state == Call.STATE_ACTIVE) {
+            if ((Settings.now.drivingMode || speakerOnConnect) && !audio.value.onHeadset) setSpeaker(true)
+            speakerOnConnect = false
             if (Settings.now.autoRecord && !recording.value) RecorderService.start(app)
             if (Settings.now.liveTranscript) ensureTranscriber()
         }
@@ -169,21 +238,24 @@ object CallManager {
     }
 
     private fun refresh() {
-        _calls.value = sessions.keys.map { c ->
-            val s = sessions[c]!!
-            val d = decisions[c]
-            CallUi(
-                call = c, number = s.number, name = s.name, photoUri = s.photoUri, starred = s.starred,
-                state = c.state, incoming = c.details.callDirection == Call.Details.DIRECTION_INCOMING,
-                connectTime = c.details.connectTimeMillis, enemy = d?.enemy == true, policyNote = d?.reason,
-            )
-        }
+        // Calls inside a conference are shown through their host, not as separate calls.
+        _calls.value = sessions.keys.filter { it.parent == null }.map(::uiOf)
+        if (primary?.state != Call.STATE_DIALING && primary?.state != Call.STATE_ACTIVE) postDialWait.value = null
         session.value = primary?.let { sessions[it.call] }
-        primary?.let { CallNotifications.show(app, it) }
+        // A second call ringing in takes the notification so you can answer it from anywhere.
+        (waiting ?: primary)?.let { CallNotifications.show(app, it) }
     }
 
     private fun finish(s: CallSession) {
         NotesStore.upsert(CallMemo(s.id, s.number, s.name, s.start, s.notes.value, s.transcript.value, s.recordingUri))
+        // After-call summary: the on-device AI turns a transcript into a few bullet points.
+        val transcript = s.transcript.value
+        if (transcript.length > 80 && Settings.now.aiMode != "OFF") scope.launch {
+            val summary = BitAi.tidyNote(app, transcript)
+            NotesStore.memos.value.firstOrNull { it.id == s.id }?.let { m ->
+                NotesStore.upsert(m.copy(notes = (m.notes + "\n✨ SUMMARY\n" + summary).trim()))
+            }
+        }
     }
 
     /** The session a recording belongs to; the file can finish saving after its call has ended. */
@@ -191,9 +263,47 @@ object CallManager {
 
     // --- controls ---------------------------------------------------------------------------
 
-    fun answer() { primary?.call?.answer(VideoProfile.STATE_AUDIO_ONLY); Ringer.stop() }
+    fun answer() { (waiting ?: primary)?.call?.answer(VideoProfile.STATE_AUDIO_ONLY); Ringer.stop() }
     fun hangup() { primary?.call?.let { if (it.state == Call.STATE_RINGING) it.reject(false, null) else it.disconnect() } }
-    fun declineWithText(text: String) { primary?.call?.reject(true, text); Ringer.stop() }
+    fun declineWithText(text: String) { (waiting ?: primary)?.call?.reject(true, text); Ringer.stop() }
+
+    // --- call waiting, hold, swap, conference ------------------------------------------------
+
+    /** Answer the call ringing in; the current call goes on hold (or ends, with [endCurrent]). */
+    fun answerWaiting(endCurrent: Boolean) {
+        val w = waiting ?: return
+        if (endCurrent) primary?.call?.disconnect() else primary?.call?.hold()
+        w.call.answer(VideoProfile.STATE_AUDIO_ONLY)
+        Ringer.stop()
+    }
+    fun declineWaiting() { waiting?.call?.reject(false, null); Ringer.stop() }
+
+    /** Switch to the held call (the active one goes on hold). */
+    fun swap() {
+        val p = primary ?: return
+        if (p.isConference && p.call.details.can(Call.Details.CAPABILITY_SWAP_CONFERENCE)) { p.call.swapConference(); return }
+        held?.call?.unhold()
+    }
+
+    /** Merge the calls into a conference. */
+    fun merge() {
+        val p = primary?.call ?: return
+        if (p.details.can(Call.Details.CAPABILITY_MERGE_CONFERENCE)) p.mergeConference()
+        else p.conferenceableCalls.firstOrNull()?.let { p.conference(it) }
+    }
+
+    fun endCall(ui: CallUi) = ui.call.disconnect()
+
+    /** Dual SIM: dial out on [account]; [remember] makes it the default line. */
+    fun chooseAccount(account: android.telecom.PhoneAccountHandle, remember: Boolean) {
+        primary?.call?.phoneAccountSelected(account, remember)
+    }
+
+    /** Send the digits after a ";" (an extension, a PIN…). */
+    fun sendPostDial(send: Boolean) {
+        primary?.call?.postDialContinue(send)
+        postDialWait.value = null
+    }
     fun silence() = Ringer.stop()
 
     fun setMuted(muted: Boolean) { service?.setMuted(muted) }

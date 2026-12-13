@@ -84,8 +84,11 @@ fun onColor(bg: Color): Color =
  * Pixel text. Sizes are in the app's original "Press Start" scale; Jersey 10 is condensed, so it's
  * drawn 1.7x bigger to keep every screen's proportions.
  */
+/** 1.25 when Large text is on (Settings → Accessibility). */
+var textScale = 1f
+
 fun px(size: Int, color: Color = Color.Unspecified, glow: Color? = null) = TextStyle(
-    fontFamily = PixelFont, fontSize = (size * 1.7).sp, lineHeight = (size * 1.7 * 1.2).sp, color = color,
+    fontFamily = PixelFont, fontSize = (size * 1.7 * textScale).sp, lineHeight = (size * 1.7 * 1.2 * textScale).sp, color = color,
     // Hard 1-pixel drop shadow like sprite text; glow adds a soft halo on top.
     shadow = glow?.let { Shadow(it, Offset.Zero, 14f) } ?: Shadow(Color.Black.copy(alpha = 0.35f), Offset(2f, 2f), 0f),
 )
@@ -94,6 +97,7 @@ fun px(size: Int, color: Color = Color.Unspecified, glow: Color? = null) = TextS
 fun BitTheme(content: @Composable () -> Unit) {
     val s by Settings.state.collectAsStateWithLifecycle()
     val p = paletteOf(s.palette)
+    textScale = if (s.largeText) 1.25f else 1f
     val scheme = if (p.dark) darkColorScheme(
         primary = p.accent, onPrimary = onColor(p.accent), background = p.bg, onBackground = p.text,
         surface = p.surface, onSurface = p.text, surfaceVariant = p.surface2, onSurfaceVariant = p.dim,

@@ -6,6 +6,9 @@ import android.provider.CallLog
 import android.text.format.DateUtils
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.border
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -60,6 +63,7 @@ fun ContactDetailsScreen(contactId: Long, calls: List<CallEntry>, onBack: () -> 
     var refresh by remember { mutableIntStateOf(0) }
     var info by remember { mutableStateOf<ContactInfo?>(null) }
     var speedDialFor by remember { mutableStateOf<String?>(null) }
+    var confirmDelete by remember { mutableStateOf(false) }
     val memos by NotesStore.memos.collectAsState()
     LaunchedEffect(contactId, refresh) { info = withContext(Dispatchers.IO) { ContactsRepo.info(context, contactId) } }
     BackHandler(onBack = onBack)
@@ -157,6 +161,29 @@ fun ContactDetailsScreen(contactId: Long, calls: List<CallEntry>, onBack: () -> 
                 }
             }
             item {
+                // Their own chiptune and sprite colour.
+                SectionTitle("Ringtone & colour", Modifier.fillMaxWidth())
+                val bit = LocalBitSettings.current
+                val tune = bit.contactTunes[c.name]
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    PixelChip("🎵 " + (tune?.let { app.bitcall.assist.ChipSound.TUNES[it].first } ?: "Default"), tune != null) {
+                        // Cycle: default → tune 0 → … → last → default; preview each one.
+                        val next = when (tune) { null -> 0; app.bitcall.assist.ChipSound.TUNES.lastIndex -> null; else -> tune + 1 }
+                        Settings.update { it.copy(contactTunes = if (next == null) it.contactTunes - c.name else it.contactTunes + (c.name to next)) }
+                        next?.let { app.bitcall.assist.ChipSound.preview(it) }
+                    }
+                    if (tune != null) PixelChip("▶", false) { app.bitcall.assist.ChipSound.preview(tune) }
+                }
+                FlowRow(Modifier.fillMaxWidth().padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SWATCHES.take(10).forEach { sw ->
+                        val picked = bit.contactColors[c.name] == sw
+                        androidx.compose.foundation.layout.Box(
+                            Modifier.size(30.dp).clip(pixelShape(2.dp)).background(androidx.compose.ui.graphics.Color(sw))
+                                .border(2.dp, if (picked) p.text else p.surface2, pixelShape(2.dp))
+                                .clickable { Settings.update { it.copy(contactColors = if (picked) it.contactColors - c.name else it.contactColors + (c.name to sw)) } },
+                        )
+                    }
+                }
                 SectionTitle("Manage", Modifier.fillMaxWidth())
                 FlowRow(Modifier.fillMaxWidth().padding(bottom = 32.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     PixelChip("✎ EDIT", false) {
@@ -166,9 +193,40 @@ fun ContactDetailsScreen(contactId: Long, calls: List<CallEntry>, onBack: () -> 
                         PixelChip(if (enemy) "✓ NOT SPAM" else "👾 SPAM", enemy) { toggleSpam(n) }
                     }
                     PixelChip("⊘ BLOCK", false) { c.phones.forEach { Blocklist.block(context, it.second) }; onChanged() }
+                    PixelChip("📤 SHARE", false) {
+                        // Contact card (vCard) via the lookup key, e.g. to text it to someone.
+                        val key = c.lookupUri.pathSegments.getOrNull(2)
+                        if (key != null) runCatching {
+                            val uri = android.net.Uri.withAppendedPath(android.provider.ContactsContract.Contacts.CONTENT_VCARD_URI, key)
+                            context.startActivity(Intent.createChooser(
+                                Intent(Intent.ACTION_SEND).setType("text/x-vcard").putExtra(Intent.EXTRA_STREAM, uri)
+                                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Share ${c.name}",
+                            ))
+                        }
+                    }
+                    PixelChip("🗑 DELETE", false) { confirmDelete = true }
                 }
             }
         }
+    }
+
+    if (confirmDelete) info?.let { c ->
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            containerColor = p.surface,
+            title = { Text("DELETE ${c.name.uppercase()}?", style = px(12, p.bad)) },
+            text = { Text("This removes them from your phone and your Google account.", style = px(9, p.text)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDelete = false
+                    scope.launch {
+                        withContext(Dispatchers.IO) { runCatching { context.contentResolver.delete(c.lookupUri, null, null) } }
+                        onChanged(); onBack()
+                    }
+                }) { Text("DELETE", style = px(10, p.bad)) }
+            },
+            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("CANCEL", style = px(10, p.dim)) } },
+        )
     }
 
     speedDialFor?.let { number ->

@@ -54,8 +54,12 @@ object Ringer {
     private var vibrator: Vibrator? = null
     private val main = Handler(Looper.getMainLooper())
 
-    fun start(context: Context, decision: CallPolicy.Decision, starred: Boolean) {
+    /** A contact's own chiptune for the call that's ringing, if they have one. */
+    private var contactTune: Int? = null
+
+    fun start(context: Context, decision: CallPolicy.Decision, starred: Boolean, tune: Int? = null) {
         stop()
+        contactTune = tune
         if (decision.silence || decision.reject) {
             CallTrace.note("not ringing: ${decision.reason ?: "silenced by bitcall"}")
             return
@@ -104,7 +108,7 @@ object Ringer {
             CallTrace.note("vibrate only: phone ringer is set to ${ringerName(context.getSystemService(AudioManager::class.java).ringerMode)}")
             return "Vibrate only: your phone's ringer switch is on vibrate/silent."
         }
-        if (!Settings.now.chipRingtone) {
+        if (!Settings.now.chipRingtone && contactTune == null) {
             // Your phone's own ringtone, played on the chosen sound (alarm through DND).
             val r = runCatching {
                 RingtoneManager.getRingtone(context, RingtoneManager.getActualDefaultRingtoneUri(context, RingtoneManager.TYPE_RINGTONE))
@@ -117,7 +121,7 @@ object Ringer {
             }
             CallTrace.note("phone ringtone couldn't play, using the chiptune instead")
         }
-        track = runCatching { ChipSound.ringtoneTrack(usage).also { it.play() } }.getOrNull()
+        track = runCatching { ChipSound.ringtoneTrack(usage, contactTune ?: 0).also { it.play() } }.getOrNull()
         CallTrace.note(if (track != null) "playing the chiptune ringtone" else "no sound could play")
         return if (track != null) "Playing the chiptune ringtone." else "No sound could play."
     }

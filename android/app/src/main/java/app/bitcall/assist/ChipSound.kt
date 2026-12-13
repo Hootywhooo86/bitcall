@@ -55,16 +55,44 @@ object ChipSound {
         }
     }
 
-    fun ringtoneTrack(usage: Int = AudioAttributes.USAGE_NOTIFICATION_RINGTONE): AudioTrack {
-        // A looping two-bar chiptune phrase (Hz, ms); 0 = rest.
-        val melody = listOf(
+    /** Two quiet beeps, played into the call audio, when a second call is waiting. */
+    fun waitingBeep() {
+        runCatching {
+            val pcm = (square(440.0, 120, 0.12).asList() + ShortArray(RATE / 10).asList() + square(440.0, 120, 0.12).asList()).toShortArray()
+            val t = track(pcm, AudioAttributes.USAGE_VOICE_COMMUNICATION)
+            t.play()
+            Thread { Thread.sleep(600); t.release() }.start()
+        }
+    }
+
+    /** Chiptune ringtones (Hz, ms; 0 = rest). Favorites can each get their own. */
+    val TUNES: List<Pair<String, List<Pair<Double, Int>>>> = listOf(
+        "Classic" to listOf(
             784.0 to 120, 0.0 to 30, 784.0 to 120, 0.0 to 30, 1046.5 to 240, 0.0 to 60,
             988.0 to 120, 880.0 to 120, 784.0 to 240, 0.0 to 60,
             659.3 to 120, 784.0 to 120, 880.0 to 120, 1046.5 to 360, 0.0 to 700,
-        )
-        val pcm = melody.flatMap { (f, ms) ->
+        ),
+        "Coin Rush" to listOf(988.0 to 80, 1318.5 to 320, 0.0 to 80, 988.0 to 80, 1318.5 to 320, 0.0 to 80, 1568.0 to 120, 1318.5 to 120, 1046.5 to 240, 0.0 to 700),
+        "Dungeon" to listOf(440.0 to 200, 523.3 to 200, 659.3 to 200, 622.3 to 400, 0.0 to 100, 587.3 to 200, 523.3 to 200, 493.9 to 400, 0.0 to 700),
+        "Boss Theme" to listOf(330.0 to 100, 330.0 to 100, 392.0 to 100, 330.0 to 100, 466.2 to 200, 440.0 to 200, 0.0 to 80, 330.0 to 100, 330.0 to 100, 587.3 to 300, 0.0 to 700),
+        "Victory" to listOf(523.3 to 100, 659.3 to 100, 784.0 to 100, 1046.5 to 300, 0.0 to 60, 784.0 to 100, 1046.5 to 500, 0.0 to 700),
+        "Lullaby" to listOf(659.3 to 300, 587.3 to 300, 523.3 to 300, 587.3 to 300, 659.3 to 300, 659.3 to 300, 659.3 to 500, 0.0 to 700),
+    )
+
+    private fun tunePcm(tune: Int): ShortArray =
+        TUNES[Math.floorMod(tune, TUNES.size)].second.flatMap { (f, ms) ->
             if (f == 0.0) ShortArray(RATE * ms / 1000).asList() else square(f, ms, 0.4, 0.25).asList()
         }.toShortArray()
-        return track(pcm, usage, loop = true)
+
+    fun ringtoneTrack(usage: Int = AudioAttributes.USAGE_NOTIFICATION_RINGTONE, tune: Int = 0): AudioTrack =
+        track(tunePcm(tune), usage, loop = true)
+
+    /** Plays a tune once (the contact screen's ▶ preview). */
+    fun preview(tune: Int) {
+        runCatching {
+            val t = track(tunePcm(tune), AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+            t.play()
+            Thread { Thread.sleep(3000); t.release() }.start()
+        }
     }
 }

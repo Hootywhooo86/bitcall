@@ -26,6 +26,17 @@
 - Settings → On-device AI → ▶ TEST AI checks the engine + model on the phone and shows the speed
 - Release signing key; CI publishes signed pre-releases that install over each other
 
+## ✅ In 0.3 ("a little bit of everything")
+- Call waiting (hold + answer / end + answer), swap, merge/conference, add call, call-waiting beep
+- Dual SIM / eSIM picker, pause (,) and wait (;) with "Send" prompt, reasons when a call fails
+- Missed-call notifications (call back / text / remind me), call-back reminders, Android 12+ call-style notification
+- Recents: grouped repeat calls, swipe to call/text, clear all, reverse number lookup, search inside notes
+- Contacts: delete, share as vCard, export all (.vcf), per-contact chiptune ringtone (6 tunes) and sprite colour
+- Bit the mascot, Call Wrapped, voice dialing, driving mode, large text, assisted dialing, dialer codes
+- Home-screen favourites widget and launcher shortcuts, privacy & data dashboard, AI after-call summary,
+  "why they're calling" hint on incoming calls
+- Fold / tablet two-pane layout; 48–64 px adaptive-palette pixel-art photos; new pixel-art app icon
+
 ## 🔜 Next
 1. Stream tokens to the screen as they're generated; GPU (Vulkan/OpenCL) backend for faster 4B answers.
 2. **Home-screen favorites widget.**

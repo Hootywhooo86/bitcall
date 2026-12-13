@@ -81,6 +81,41 @@ object CallLogRepo {
     }
 }
 
+/** "Call Wrapped": a year of calls in a few fun numbers. */
+data class Wrapped(
+    val year: Int,
+    val calls: Int,
+    val minutes: Long,
+    val top: List<Pair<String, Int>>,          // name or number → calls
+    val longest: Pair<String, Long>?,           // who → seconds
+    val busiestDay: String?,
+    val missed: Int,
+) {
+    fun shareText() = buildString {
+        append("📞 My $year in Bitcall\n")
+        append("$calls calls · $minutes minutes talking\n")
+        if (top.isNotEmpty()) append("Top callers: " + top.joinToString { "${it.first} (${it.second})" } + "\n")
+        longest?.let { append("Longest call: ${it.first}, ${it.second / 60} min\n") }
+        busiestDay?.let { append("Busiest day: $it\n") }
+        append("#Bitcall")
+    }
+}
+
+object WrappedStats {
+    fun of(calls: List<CallEntry>, year: Int = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)): Wrapped {
+        val cal = java.util.Calendar.getInstance()
+        val mine = calls.filter { cal.timeInMillis = it.date; cal.get(java.util.Calendar.YEAR) == year }
+        val who = { e: CallEntry -> e.name ?: Phone.pretty(e.number) }
+        val talked = mine.filter { it.durationSec > 0 }
+        val top = talked.groupingBy(who).eachCount().entries.sortedByDescending { it.value }.take(3).map { it.key to it.value }
+        val longest = mine.maxByOrNull { it.durationSec }?.takeIf { it.durationSec > 0 }?.let { who(it) to it.durationSec }
+        val days = arrayOf("Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday")
+        val busiest = mine.groupingBy { cal.timeInMillis = it.date; cal.get(java.util.Calendar.DAY_OF_WEEK) }.eachCount()
+            .maxByOrNull { it.value }?.key?.let { days[it - 1] }
+        return Wrapped(year, mine.size, mine.sumOf { it.durationSec } / 60, top, longest, busiest, mine.count { it.missed })
+    }
+}
+
 /** System block list. Telecom enforces it automatically; only the default dialer may edit it. */
 object Blocklist {
     fun all(context: Context): List<Pair<Long, String>> = runCatching {

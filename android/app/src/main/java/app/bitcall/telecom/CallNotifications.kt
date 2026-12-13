@@ -32,6 +32,8 @@ object CallNotifications {
             NotificationChannel(CH_ONGOING, "Ongoing calls", NotificationManager.IMPORTANCE_LOW),
             NotificationChannel(CH_ASSIST, "Call Assist alerts", NotificationManager.IMPORTANCE_HIGH),
             NotificationChannel(CH_RECORDER, "Call recording", NotificationManager.IMPORTANCE_LOW),
+            NotificationChannel(MissedCalls.CH_MISSED, "Missed calls", NotificationManager.IMPORTANCE_DEFAULT),
+            NotificationChannel(MissedCalls.CH_REMINDER, "Call-back reminders", NotificationManager.IMPORTANCE_HIGH),
         ))
     }
 
@@ -75,6 +77,19 @@ object CallNotifications {
             .setContentIntent(openCallScreen(context))
         if (ringing) {
             b.setFullScreenIntent(openCallScreen(context), true)
+            val answerPi = PendingIntent.getActivity(
+                context, 2,
+                Intent(context, InCallActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra(InCallActivity.EXTRA_ANSWER, true),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            )
+            if (android.os.Build.VERSION.SDK_INT >= 31) {
+                // Android 12+ call style: caller's name big, red/green Decline and Answer buttons.
+                val person = Person.Builder().setName(who).setUri("tel:" + ui.number).setImportant(ui.starred).build()
+                b.setStyle(Notification.CallStyle.forIncomingCall(person, action(context, CallActionReceiver.DECLINE, 1), answerPi))
+                runCatching { context.getSystemService(NotificationManager::class.java).notify(ID_CALL, b.build()) }
+                    .onSuccess { return }
+                b.setStyle(null)
+            }
             b.addAction(Notification.Action.Builder(null, "Decline", action(context, CallActionReceiver.DECLINE, 1)).build())
             // Answer opens the call screen directly (Android 12+ blocks receiver→activity trampolines).
             val answer = PendingIntent.getActivity(
