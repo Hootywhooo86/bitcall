@@ -250,7 +250,7 @@ object CallManager {
         NotesStore.upsert(CallMemo(s.id, s.number, s.name, s.start, s.notes.value, s.transcript.value, s.recordingUri))
         // After-call summary: the on-device AI turns a transcript into a few bullet points.
         val transcript = s.transcript.value
-        if (transcript.length > 80 && Settings.now.aiMode != "OFF") scope.launch {
+        if (transcript.length > 80 && (Settings.now.aiMode != "OFF" || Settings.now.cloudOn)) scope.launch {
             val summary = BitAi.tidyNote(app, transcript)
             NotesStore.memos.value.firstOrNull { it.id == s.id }?.let { m ->
                 NotesStore.upsert(m.copy(notes = (m.notes + "\n✨ SUMMARY\n" + summary).trim()))

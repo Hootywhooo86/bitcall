@@ -55,6 +55,7 @@ import kotlinx.coroutines.launch
 
 enum class Section(val title: String, val icon: String, val group: String) {
     AI("On-device AI (beta)", "🧠", "Bitcall AI"),
+    CLOUD("Cloud AI boost (optional)", "☁", "Bitcall AI"),
     SPAM("Caller ID & spam", "⚠", "Call Assist"),
     SCREEN("Call Screen", "🛡", "Call Assist"),
     HOLD("Hold for Me", "⏸", "Call Assist"),
@@ -72,6 +73,7 @@ enum class Section(val title: String, val icon: String, val group: String) {
     SPEED("Speed dial", "⚡", "General"),
     ACCOUNTS("Calling accounts", "☏", "General"),
     VOICEMAIL("Voicemail", "◎", "General"),
+    TOUR("How-to tour", "❓", "General"),
 }
 
 @Composable
@@ -205,6 +207,12 @@ private fun SectionBody(section: Section, onChanged: () -> Unit) {
         }
         Section.THEME -> ThemeEditor()
         Section.AI -> AiSettings()
+        Section.CLOUD -> CloudBoostPanel()
+        Section.TOUR -> {
+            Info("A quick pixel tour of the hidden tricks: long-press keys, swipes, voice dial, call controls and the AI settings.")
+            Row { PixelChip("▶ REPLAY THE TOUR", true) { Settings.update { it.copy(tourSeen = false) }; onChanged() } }
+            Info("It starts when you go back to the home screen.")
+        }
         Section.ACCESS -> {
             Toggle("Large text", "Bigger text everywhere in Bitcall", s.largeText) { b, v -> b.copy(largeText = v) }
             Toggle("Driving mode", "Big favourite buttons and voice dial on the home screen; calls go on speaker unless you're on headphones or car Bluetooth", s.drivingMode) { b, v -> b.copy(drivingMode = v) }
@@ -472,4 +480,119 @@ private fun exportContacts(context: android.content.Context) {
             "Back up ${keys.size} contacts",
         ))
     }
+}
+
+/**
+ * Cloud boost: your own free Groq/OpenRouter key for bigger-model answers on the text jobs you
+ * pick. Includes a step-by-step "get a free key" guide.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CloudBoostPanel() {
+    val p = LocalPalette.current
+    val s = LocalBitSettings.current
+    val context = LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val provider = app.bitcall.ai.Cloud.provider()
+    var keyText by remember { mutableStateOf("") }
+    var saved by remember { mutableStateOf(app.bitcall.ai.KeyVault.masked(context)) }
+    var models by remember(provider) { mutableStateOf<List<String>?>(null) }
+    var test by remember { mutableStateOf<String?>(null) }
+
+    Toggle("Cloud boost", "Use a bigger online model for the jobs you tick below", s.cloudOn) { b, v -> b.copy(cloudOn = v) }
+    Info("Off by default. Audio and transcription never leave your phone. Only the text for the jobs you tick is sent, using YOUR key. If you're offline or out of free requests, Bitcall quietly uses the on-device AI instead.")
+
+    Text("PROVIDER", style = px(8, p.accent), modifier = Modifier.padding(top = 10.dp))
+    Row(Modifier.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        app.bitcall.ai.Cloud.Provider.entries.forEach { pr ->
+            PixelChip(pr.label, pr == provider) {
+                if (pr != provider) {
+                    Settings.update { it.copy(cloudProvider = pr.id, cloudModel = "") }
+                    models = null
+                }
+            }
+        }
+    }
+
+    // Step-by-step guide for getting a free key.
+    Card(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+        Text("🔑 GET A FREE ${provider.label.uppercase()} KEY", style = px(9, p.accent))
+        val steps = when (provider) {
+            app.bitcall.ai.Cloud.Provider.GROQ -> listOf(
+                "Tap OPEN KEYS PAGE below (console.groq.com).",
+                "Sign in with Google: it's free, no card needed.",
+                "Tap \"Create API Key\", name it Bitcall, and copy it (starts with gsk_).",
+                "Come back here, paste it below and tap SAVE KEY.",
+            )
+            app.bitcall.ai.Cloud.Provider.OPENROUTER -> listOf(
+                "Tap OPEN KEYS PAGE below (openrouter.ai).",
+                "Sign in with Google: free models need no card.",
+                "Tap \"Create Key\", name it Bitcall, and copy it (starts with sk-or-).",
+                "Paste it below, tap SAVE KEY, then PICK MODEL for a :free model.",
+            )
+        }
+        steps.forEachIndexed { i, step -> Text("${i + 1}. $step", style = px(8, p.text), modifier = Modifier.padding(top = 6.dp)) }
+        Text(
+            if (provider == app.bitcall.ai.Cloud.Provider.GROQ) "Free tier: very fast, roughly 1,000 requests a day per model."
+            else "Free models: about 50 requests a day (1,000 after a one-time \$10 credit top-up).",
+            style = px(7, p.dim), modifier = Modifier.padding(top = 8.dp),
+        )
+        Row(Modifier.padding(top = 10.dp)) {
+            PixelChip("🌐 OPEN KEYS PAGE", true) {
+                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(provider.keyPage)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+            }
+        }
+    }
+
+    Text("API KEY", style = px(8, p.accent), modifier = Modifier.padding(top = 6.dp))
+    if (saved != null) Row(Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("✓ Saved: $saved", style = px(9, p.good), modifier = Modifier.weight(1f))
+        Text("REMOVE", style = px(8, p.bad), modifier = Modifier.clickable { app.bitcall.ai.KeyVault.set(context, null); saved = null }.padding(8.dp))
+    }
+    OutlinedTextField(
+        keyText, { keyText = it }, Modifier.fillMaxWidth(), singleLine = true, textStyle = px(9, p.text),
+        placeholder = { Text(if (saved == null) "Paste your key here" else "Paste a new key to replace it", style = px(8, p.dim)) },
+        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+    )
+    Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        PixelChip("💾 SAVE KEY", keyText.isNotBlank()) {
+            if (keyText.isNotBlank()) {
+                app.bitcall.ai.KeyVault.set(context, keyText)
+                keyText = ""
+                saved = app.bitcall.ai.KeyVault.masked(context)
+                Settings.update { it.copy(cloudOn = true) }
+            }
+        }
+        PixelChip("📋 PASTE", false) {
+            val clip = context.getSystemService(android.content.ClipboardManager::class.java)
+            clip?.primaryClip?.getItemAt(0)?.text?.toString()?.let { keyText = it.trim() }
+        }
+    }
+    Info("Your key is encrypted with a key that never leaves your phone's secure chip, and it's only ever sent to ${provider.label}.")
+
+    Text("MODEL", style = px(8, p.accent), modifier = Modifier.padding(top = 10.dp))
+    Text(s.cloudModel.ifBlank { provider.defaultModel + " (default)" }, style = px(9, p.text), modifier = Modifier.padding(vertical = 6.dp))
+    Row { PixelChip("🔄 PICK MODEL", false) { scope.launch { models = app.bitcall.ai.Cloud.models(context, provider) } } }
+    models?.let { list ->
+        if (list.isEmpty()) Info(if (provider == app.bitcall.ai.Cloud.Provider.GROQ) "Save your key first, then pick a model." else "Couldn't load the list. Check your connection.")
+        FlowRow(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            list.take(30).forEach { id -> PixelChip(id, id == s.cloudModel) { Settings.update { it.copy(cloudModel = id) }; models = null } }
+        }
+    }
+
+    Text("USE THE CLOUD FOR", style = px(8, p.accent), modifier = Modifier.padding(top = 12.dp))
+    app.bitcall.ai.Cloud.Job.entries.forEach { job ->
+        Toggle(job.label, job.detail, job.id in s.cloudJobs) { b, v ->
+            b.copy(cloudJobs = if (v) b.cloudJobs + job.id else b.cloudJobs - job.id)
+        }
+    }
+
+    Row(Modifier.padding(top = 10.dp)) {
+        PixelChip("▶ TEST CLOUD", false) {
+            test = "Asking ${provider.label}…"
+            scope.launch { test = app.bitcall.ai.BitAi.cloudTest(context) }
+        }
+    }
+    test?.let { Text(it, style = px(8, if (it.startsWith("✓")) p.good else p.text), modifier = Modifier.padding(top = 8.dp)) }
+    app.bitcall.ai.Cloud.lastError?.let { Text("Last problem: $it", style = px(7, p.bad), modifier = Modifier.padding(top = 6.dp)) }
 }

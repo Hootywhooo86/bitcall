@@ -47,6 +47,12 @@ data class BitSettings(
     val aiMainModel: String = "qwen3.5-4b",
     val aiFastModel: String = "qwen3.5-0.8b",
     val aiSpeechModel: String = "whisper-base",
+    // Cloud boost (off by default). The API key itself lives encrypted in KeyVault, not here.
+    val cloudOn: Boolean = false,
+    val cloudProvider: String = "groq",
+    val cloudModel: String = "",
+    val cloudJobs: Set<String> = setOf("summary", "ask"),
+    val tourSeen: Boolean = false,
 ) {
     companion object {
         val DEFAULT_REPLIES = listOf(
@@ -120,6 +126,11 @@ object Settings {
             aiMainModel = prefs.getString("aiMainModel", d.aiMainModel)!!,
             aiFastModel = prefs.getString("aiFastModel", d.aiFastModel)!!,
             aiSpeechModel = prefs.getString("aiSpeechModel", d.aiSpeechModel)!!,
+            cloudOn = prefs.getBoolean("cloudOn", d.cloudOn),
+            cloudProvider = prefs.getString("cloudProvider", d.cloudProvider)!!,
+            cloudModel = prefs.getString("cloudModel", d.cloudModel)!!,
+            cloudJobs = prefs.getStringSet("cloudJobs", d.cloudJobs)!!.toSet(),
+            tourSeen = prefs.getBoolean("tourSeen", d.tourSeen),
         )
     }
 
@@ -157,6 +168,11 @@ object Settings {
             .putString("aiMainModel", s.aiMainModel)
             .putString("aiFastModel", s.aiFastModel)
             .putString("aiSpeechModel", s.aiSpeechModel)
+            .putBoolean("cloudOn", s.cloudOn)
+            .putString("cloudProvider", s.cloudProvider)
+            .putString("cloudModel", s.cloudModel)
+            .putStringSet("cloudJobs", s.cloudJobs)
+            .putBoolean("tourSeen", s.tourSeen)
             .apply()
     }
 

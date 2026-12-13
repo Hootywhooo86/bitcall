@@ -28,6 +28,13 @@ object BitAi {
     val nativeReady get() = LlamaBridge.available
     private val speechLock = Mutex()
 
+    /** Cloud boost first (if you turned it on for [job]), else / then the on-device model. */
+    private fun engineFor(context: Context, role: ModelRole, job: Cloud.Job): TextEngine? {
+        val local = engine(context, role)
+        val cloud = Cloud.engine(context, job) ?: return local
+        return FallbackEngine(cloud, local)
+    }
+
     private fun engine(context: Context, role: ModelRole): LlamaEngine? {
         val s = Settings.now
         if (s.aiMode == "OFF" || !LlamaBridge.available) return null
@@ -64,7 +71,7 @@ object BitAi {
 
     suspend fun summarizeVoicemail(context: Context, transcript: String?): String? {
         if (transcript.isNullOrBlank()) return null
-        engine(context, ModelRole.MAIN)?.let { e -> summarizeWith(e, transcript)?.let { return it } }
+        engineFor(context, ModelRole.MAIN, Cloud.Job.SUMMARY)?.let { e -> summarizeWith(e, transcript)?.let { return it } }
         val first = transcript.split(Regex("(?<=[.!?])\\s")).first().trim()
         return if (first.length > 70) first.take(67) + "…" else first
     }
@@ -95,6 +102,17 @@ object BitAi {
         return if (out == null) "Model loaded but returned nothing." else "✓ \"$out\"  (%.1fs)".format(secs)
     }
 
+    /** Settings → Cloud boost → ▶ TEST: one real request to the chosen provider and model. */
+    suspend fun cloudTest(context: Context): String {
+        val key = KeyVault.get(context) ?: return "Paste your API key first."
+        val p = Cloud.provider()
+        val model = Settings.now.cloudModel.ifBlank { p.defaultModel }
+        val t0 = SystemClock.elapsedRealtime()
+        val out = summarizeWith(CloudEngine(p, model, key), "Hi it's Dr. Patel's dental office confirming your cleaning Thursday at 2 PM. Call 555-0100 to reschedule.")
+        val secs = (SystemClock.elapsedRealtime() - t0) / 1000.0
+        return if (out == null) "✗ ${Cloud.lastError ?: "No answer"}" else "✓ ${p.label} · $model: \"$out\"  (%.1fs)".format(secs)
+    }
+
     private suspend fun summarizeWith(e: TextEngine, transcript: String) = e.generate(
         "You summarize voicemails in ONE line under 10 words, like: Dentist, confirm Thursday 2 PM. No quotes.",
         transcript, maxTokens = 40, temperature = 0f,
@@ -114,7 +132,7 @@ object BitAi {
         // Rules first: they're instant and exact for the common phrasings. The model handles the rest.
         val rules = RuleParser.parse(question, contacts)
         if (rules.call || rules.name != null || rules.types.isNotEmpty() || rules.sinceDays != null) return rules
-        engine(context, ModelRole.MAIN)?.generate(
+        engineFor(context, ModelRole.MAIN, Cloud.Job.ASK)?.generate(
             """Turn a question about the user's phone call history into JSON with keys:
                action ("filter" or "call"), name (string or null), types (array of "missed","incoming","outgoing"),
                since_days (int days ago or null), until_days (int days ago or null). Reply with JSON only.""".trimIndent(),
@@ -149,14 +167,14 @@ object BitAi {
     // --- Smart decline + after-call notes ----------------------------------------------------
 
     suspend fun smartDecline(context: Context, caller: String?, nextEvent: String?): String? =
-        engine(context, ModelRole.FAST)?.generate(
+        engineFor(context, ModelRole.FAST, Cloud.Job.REPLY)?.generate(
             "Write one short, friendly text (max 12 words) declining a phone call. Mention when you can call back if obvious. No quotes.",
             "Caller: ${caller ?: "unknown"}. My next calendar event: ${nextEvent ?: "none"}.",
             maxTokens = 40, temperature = 0.6f,
         )
 
     suspend fun tidyNote(context: Context, note: String): String {
-        engine(context, ModelRole.MAIN)?.generate(
+        engineFor(context, ModelRole.MAIN, Cloud.Job.SUMMARY)?.generate(
             "Clean up this phone-call note into short bullet points. Keep every fact, names, dates, numbers. No preamble.",
             note, maxTokens = 200,
         )?.let { return it }

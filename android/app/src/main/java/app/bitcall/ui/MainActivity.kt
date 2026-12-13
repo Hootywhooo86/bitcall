@@ -208,6 +208,7 @@ fun Home(activity: MainActivity, incomingDial: MutableStateFlow<String?>) {
         seenPrefs.edit().putStringSet("badges", badges.toSet() + (known ?: emptySet())).apply()
     }
 
+    Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
         if (settings) {
             SettingsScreen(onBack = { settings = false; settingsSection = null }, onChanged = { refresh++ }, initial = settingsSection)
@@ -295,6 +296,12 @@ fun Home(activity: MainActivity, incomingDial: MutableStateFlow<String?>) {
                 }
             }
         }
+    }
+    // First-run how-to tour (replay from Settings → How-to tour).
+    val bitTour = LocalBitSettings.current
+    if (!bitTour.tourSeen && !settings && details == null) {
+        HowToTour { cloud -> settingsSection = if (cloud) Section.CLOUD else Section.AI; settings = true }
+    }
     }
 }
 
