@@ -16,6 +16,7 @@ import androidx.activity.addCallback
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -136,7 +137,9 @@ class InCallActivity : ComponentActivity() {
         if (CallManager.primary == null && !justEnded(CallManager.lastEnded.value)) { finish(); return }
         setShowWhenLocked(true)
         setTurnScreenOn(true)
-        enableEdgeToEdge()
+        // White icons over the painted sky; the button bar takes its colours from the palette, not the phone's theme.
+        val clear = android.graphics.Color.TRANSPARENT
+        enableEdgeToEdge(SystemBarStyle.dark(clear), SystemBarStyle.auto(clear, clear) { paletteOf(Settings.now.palette).dark })
         @Suppress("DEPRECATION") // edge to edge, this only means "tell me about the keyboard, don't pan"
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         onBackPressedDispatcher.addCallback(this) { if (CallManager.primary != null) moveTaskToBack(true) else finish() }

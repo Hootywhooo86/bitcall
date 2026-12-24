@@ -75,7 +75,10 @@ fun VoicemailScreen() {
         loaded = withContext(Dispatchers.IO) {
             val items = VoicemailRepo.all(app)
             Loaded(
-                app.checkSelfPermission(READ_VOICEMAIL) == PackageManager.PERMISSION_GRANTED, items, Heard.all(app),
+                // Older Android never gives this permission to a phone app: being the phone app is all you can do.
+                app.checkSelfPermission(READ_VOICEMAIL) == PackageManager.PERMISSION_GRANTED ||
+                    app.getSystemService(RoleManager::class.java).isRoleHeld(RoleManager.ROLE_DIALER),
+                items, Heard.all(app),
                 items.mapNotNull { v -> ContactsRepo.lookup(app, v.number)?.let { v.id to it.name } }.toMap(),
             )
         }

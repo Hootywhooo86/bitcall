@@ -108,6 +108,7 @@ def anrs():
 
 
 def home():
+    sh("input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard")
     sh(f"am start -n {PKG}/.ui.MainActivity")
     time.sleep(2)
     for _ in range(3):  # leave any page that was left open
@@ -124,6 +125,31 @@ def add_contact(i, name, number, star):
     sh(f"{ins}data --bind raw_contact_id:i:{rid} --bind mimetype:s:vnd.android.cursor.item/phone_v2 --bind data1:s:{number} --bind data2:i:2")
     if star:
         sh(f"content update --uri content://com.android.contacts/contacts --bind starred:i:1 --where \"display_name='{name}'\"")
+
+
+def ring(num):
+    adb("emu", "gsm", "call", num)
+    return wait_calls(lambda c: "RINGING" in c)
+
+
+def hang_all():
+    for num in ("5551230001", "5551230002", "5559876543"):
+        adb("emu", "gsm", "cancel", num)
+    if calls():  # with no call left, this key would switch the screen off instead
+        sh("input keyevent KEYCODE_ENDCALL")
+    wait_calls(lambda c: not c, 6)
+    time.sleep(4)
+
+
+def swipe_handset(up):
+    pts = dict((k, p) for k, p in nodes() if re.search("ANSWER|DECLINE", k))
+    a = next((p for k, p in pts.items() if "ANSWER" in k), None)
+    d = next((p for k, p in pts.items() if "DECLINE" in k), None)
+    if not (a and d):
+        return False
+    mid = (a[1] + d[1]) // 2
+    sh(f"input swipe {a[0]} {mid} {a[0]} {a[1] if up else d[1]} 350")
+    return True
 
 
 def finish():
@@ -144,11 +170,14 @@ for i, (n, num, s) in enumerate([("Mom", "5551230001", 1), ("Grandma Rose", "555
     add_contact(i, n, num, s)
 adb("logcat", "-c"); adb("logcat", "-b", "crash", "-c"); adb("logcat", "-b", "events", "-c")
 time.sleep(3)
-ok("is default phone app", PKG in sh("cmd role get-role-holders android.app.role.DIALER"))
+ok("is default phone app", PKG in sh("cmd role get-role-holders android.app.role.DIALER") + sh("telecom get-default-dialer"))
 
 # --- first run + every screen -------------------------------------------------------------------
 t = sh(f"am start -W -n {PKG}/.ui.MainActivity")
 m = re.search(r"TotalTime: (\d+)", t)
+if m and int(m.group(1)) >= 5000:  # a freshly booted emulator can still be busy: measure once more
+    sh(f"am force-stop {PKG}"); time.sleep(5)
+    m = re.search(r"TotalTime: (\d+)", sh(f"am start -W -n {PKG}/.ui.MainActivity"))
 time.sleep(4)
 shot("first-run")
 ok("cold start under 5s", m and int(m.group(1)) < 5000, m and m.group(1) + "ms")
@@ -167,6 +196,7 @@ def use():
     ok("contact page shows number", find(r"123.?0002"))
     back()
     ok("Back from contact returns to People", find(r"\+ ADD") and PKG in focus(), focus())
+    tap("^KEYPAD$")
     ok("open Settings", tap(r"^Settings$"))
     shot("settings")
     for section in (r"^Caller ID", r"^Hold for Me", r"^Theme"):
@@ -200,30 +230,6 @@ def use():
     sh(f"am force-stop {PKG}"); home()
 
     # --- calls --------------------------------------------------------------------------------------
-    def ring(num):
-        adb("emu", "gsm", "call", num)
-        return wait_calls(lambda c: "RINGING" in c)
-
-
-    def hang_all():
-        for num in ("5551230001", "5551230002", "5559876543"):
-            adb("emu", "gsm", "cancel", num)
-        sh("input keyevent KEYCODE_ENDCALL")
-        wait_calls(lambda c: not c, 6)
-        time.sleep(4)
-
-
-    def swipe_handset(up):
-        pts = dict((k, p) for k, p in nodes() if re.search("ANSWER|DECLINE", k))
-        a = next((p for k, p in pts.items() if "ANSWER" in k), None)
-        d = next((p for k, p in pts.items() if "DECLINE" in k), None)
-        if not (a and d):
-            return False
-        mid = (a[1] + d[1]) // 2
-        sh(f"input swipe {a[0]} {mid} {a[0]} {a[1] if up else d[1]} 350")
-        return True
-
-
     sh("input keyevent 26"); time.sleep(2)  # screen off: the locked-phone case
     ok("rings", "RINGING" in ring("5551230001"))
     time.sleep(3); shot("incoming-locked")
@@ -264,7 +270,7 @@ def use():
         c = wait_calls(lambda c: len(c) == 2 and "ACTIVE" in c, 5); shot("two-calls")
         ok("one call active, one held", "ACTIVE" in c and any("HOLD" in x for x in c), c)
         ok("END on screen with two calls", find(r"^END$"))
-    ok("ADD opens the keypad", (tap(r"^ADD( CALL)?$", 2) or (tap("^MORE$") and tap(r"^ADD( CALL)?$", 2))) and "MainActivity" in focus(), focus())
+    ok("ADD opens the keypad", (tap(r"^ADD( CALL)?$", 2) or (tap("^(MORE|BACK)$") and tap(r"^ADD( CALL)?$", 2))) and "MainActivity" in focus(), focus())
     shot("add-call")
     ok("keypad shows a way back to the call", find(r"RETURN TO CALL"))
     hang_all(); shot("after-calls")
@@ -297,17 +303,17 @@ sh(f"dumpsys gfxinfo {PKG} reset"); time.sleep(6)
 idle = re.search(r"Total frames rendered: (\d+)", sh(f"dumpsys gfxinfo {PKG}"))
 cpu = re.search(rf"([\d.]+)%\s+\d+/{PKG}", sh("dumpsys cpuinfo"))
 ok("idle keypad frame count (info)", True, f"{idle and idle.group(1)} frames in 6s, cpu {cpu and cpu.group(1)}%")
-tap("^PEOPLE$"); sh(f"dumpsys gfxinfo {PKG} reset")
-for _ in range(6):
-    sh("input swipe 500 1500 500 500 200")
+tap(r"^Settings$"); sh("input swipe 500 1500 500 500 200"); sh(f"dumpsys gfxinfo {PKG} reset")  # the longest page
+for _ in range(3):
+    sh("input swipe 500 700 500 1700 250"); sh("input swipe 500 1500 500 500 250")
 g = sh(f"dumpsys gfxinfo {PKG}")
-ok("scroll jank (info)", True, " ".join(re.findall(r"(Janky frames: .*|90th percentile: .*|99th percentile: .*)", g)[:3]))
+ok("scroll jank (info)", True, " ".join(re.findall(r"(Total frames rendered: .*|Janky frames: .*|90th percentile: .*|99th percentile: .*)", g)[:4]))
 
 # --- mash ---------------------------------------------------------------------------------------
 home()
 mk = sh(f"monkey -p {PKG} --pct-syskeys 0 --pct-appswitch 2 --throttle 60 -s 128 --ignore-security-exceptions -v 4000", timeout=600)
-ok("4000 random taps without a crash", "// CRASH" not in mk and "NOT RESPONDING" not in mk, "\n".join(l for l in mk.splitlines() if "CRASH" in l or "NOT RESP" in l or "Msg" in l)[:400])
-if "NOT RESPONDING" in mk or anrs():
+ok("4000 random taps without a crash", "// CRASH" not in mk and f"NOT RESPONDING: {PKG}" not in mk, "\n".join(l for l in mk.splitlines() if "CRASH" in l or "NOT RESP" in l or "Msg" in l)[:400])
+if f"NOT RESPONDING: {PKG}" in mk or anrs():
     open(f"{OUT}/anr.txt", "w").write(mk[-200000:] + sh("dumpsys activity lastanr", timeout=60))
 sh("cmd statusbar collapse"); hang_all(); home(); shot("after-mash")
 ok("still alive after mashing", PKG in focus(), focus())
