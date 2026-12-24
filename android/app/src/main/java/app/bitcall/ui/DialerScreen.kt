@@ -226,6 +226,9 @@ private fun Keys(keyHeight: Dp, digits: String, setDigits: (String) -> Unit, onS
     val p = LocalPalette.current
     val s = LocalBitSettings.current
     val context = LocalContext.current
+    // What fits on a key: big digit and letters, smaller both (Fold), or just the digit (small and sideways).
+    val big = keyHeight >= 82.dp
+    val letters = keyHeight >= if (s.largeText) 70.dp else 60.dp
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         KEYS.chunked(3).forEachIndexed { row, keys ->
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -256,11 +259,11 @@ private fun Keys(keyHeight: Dp, digits: String, setDigits: (String) -> Unit, onS
                         },
                     ) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            if (d == "*") AsteriskSprite(ink)
-                            else Text(d, style = px(if (keyHeight < 60.dp) 16 else 24, ink).let { it.copy(lineHeight = it.fontSize, shadow = null) })
-                            if (keyHeight >= 60.dp) {
+                            if (d == "*") AsteriskSprite(ink, if (big) 28.dp else 21.dp)
+                            else Text(d, style = px(if (big) 24 else 16, ink).let { it.copy(lineHeight = it.fontSize, shadow = null) })
+                            if (letters) {
                                 if (digit in '2'..'9' && s.speedDial[digit - '0'] != null) PixelIcon("bolt", size = 16.dp)
-                                else Text(sub, style = px(10, ink).let { it.copy(lineHeight = it.fontSize, shadow = null) })
+                                else Text(sub, style = px(if (big && (!s.largeText || keyHeight >= 96.dp)) 10 else 8, ink).let { it.copy(lineHeight = it.fontSize, shadow = null) })
                             }
                         }
                     }
@@ -304,9 +307,9 @@ fun SpeedDialPicker(slot: Int, typed: String, contacts: List<Contact>, onDismiss
 private val ASTERISK = listOf("   #   ", "#  #  #", " # # # ", "  ###  ", " # # # ", "#  #  #", "   #   ")
 
 @Composable
-private fun AsteriskSprite(color: Color) {
-    androidx.compose.foundation.Canvas(Modifier.padding(vertical = 4.dp).size(28.dp)) {
-        val cell = (size.width / 7f).toInt().toFloat()
+private fun AsteriskSprite(color: Color, size: Dp) {
+    androidx.compose.foundation.Canvas(Modifier.padding(vertical = 4.dp).size(size)) {
+        val cell = (this.size.width / 7f).toInt().toFloat()
         ASTERISK.forEachIndexed { y, row -> row.forEachIndexed { x, ch -> if (ch == '#') drawRect(color, Offset(x * cell, y * cell), Size(cell, cell)) } }
     }
 }
