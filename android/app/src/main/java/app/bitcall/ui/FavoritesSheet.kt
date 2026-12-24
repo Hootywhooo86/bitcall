@@ -1,102 +1,58 @@
 package app.bitcall.ui
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.bitcall.data.Contact
 import app.bitcall.data.Phone
 
-/**
- * ★ favorites as a bottom sheet: a real scrolling list (the old drop-down couldn't scroll a long
- * list well), one tap to call, ⓘ for details. Rows sit on tone steps with even spacing, no rules.
- */
-@OptIn(ExperimentalMaterial3Api::class)
+/** Favourites as big tiles in a pop-up window: tap to call, hold (or tap the i) for details. */
 @Composable
 fun FavoritesSheet(favorites: List<Contact>, onDismiss: () -> Unit, onInfo: (Contact) -> Unit, onCall: (String) -> Unit) {
     val p = LocalPalette.current
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = favorites.size > 4),
-        containerColor = p.bg,
-        contentColor = p.text,
-    ) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("★ FAVORITES", style = px(12, p.accent), modifier = Modifier.weight(1f))
-            Text(if (favorites.isEmpty()) "" else "${favorites.size}", style = px(10, p.dim))
-        }
-        Text(
-            "Tap to call. These ring through Do Not Disturb.",
-            style = px(7, p.dim), modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 16.dp),
-        )
+    PixelDialog("Favourites", onDismiss, icon = "star", confirm = null, cancel = "CLOSE", scroll = favorites.isEmpty()) {
         if (favorites.isEmpty()) {
-            Text(
-                "No favorites yet. Star a contact ☆ in Contacts and they'll show here.",
-                style = px(9, p.text), modifier = Modifier.padding(20.dp).navigationBarsPadding(),
-            )
-            Spacer(Modifier.height(24.dp))
-            return@ModalBottomSheet
+            EmptyState("NO FAVOURITES YET", "Open PEOPLE and tap the star next to someone. They'll be one tap away here.", anim = "idle")
+            return@PixelDialog
         }
-        LazyColumn(
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.navigationBarsPadding(),
-        ) {
-            items(favorites, key = { it.id }) { c -> FavoriteRow(c, onInfo = { onInfo(c) }, onCall = { onCall(c.primary) }) }
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("Tap to call, hold for details.", style = px(9, p.dim))
+            LazyVerticalGrid(
+                GridCells.Adaptive(120.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                items(favorites, key = { it.id }) { c -> FavoriteTile(c, onInfo = { onInfo(c) }, onCall = { onCall(c.primary) }) }
+            }
         }
     }
 }
 
 @Composable
-private fun FavoriteRow(c: Contact, onInfo: () -> Unit, onCall: () -> Unit) {
+private fun FavoriteTile(c: Contact, onInfo: () -> Unit, onCall: () -> Unit) {
     val p = LocalPalette.current
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clip(pixelShape())
-            .background(p.surface)
-            .clickable(onClick = onCall)
-            .heightIn(min = 76.dp)
-            .padding(start = 14.dp, end = 4.dp, top = 12.dp, bottom = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        PixelAvatar(c.name, c.photoUri, 48.dp)
-        Column(Modifier.weight(1f).padding(start = 14.dp)) {
-            Text(c.name, style = px(12, p.text), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Spacer(Modifier.height(8.dp))
-            Text(Phone.pretty(c.primary), style = px(9, p.dim), maxLines = 1)
+    Box {
+        PixelButton(p.surface2, Modifier.fillMaxWidth().heightIn(min = 156.dp), onLongClick = onInfo, onClick = onCall) {
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                PixelAvatar(c.name, c.photoUri, 76.dp)
+                Text(c.name, style = px(12, p.text), maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+                Text(Phone.pretty(c.primary), style = px(8, p.dim), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
         }
-        Box(
-            Modifier.size(48.dp).clip(pixelShape()).clickable(onClick = onInfo),
-            contentAlignment = Alignment.Center,
-        ) { Text("ⓘ", style = px(16, p.dim)) }
-        Box(
-            Modifier.padding(end = 6.dp).size(48.dp).clip(pixelShape()).background(p.accent).clickable(onClick = onCall),
-            contentAlignment = Alignment.Center,
-        ) { Text("☎", style = px(16, onColor(p.accent))) }
-        Spacer(Modifier.width(4.dp))
+        PixelIconButton("info", "Details for ${c.name}", Modifier.align(Alignment.TopEnd), size = 16.dp, onClick = onInfo)
     }
 }

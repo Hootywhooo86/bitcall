@@ -1,598 +1,891 @@
 package app.bitcall.ui
 
+import android.app.DownloadManager
 import android.app.NotificationManager
-import android.app.TimePickerDialog
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
+import android.media.RingtoneManager
+import android.net.Uri
+import android.provider.ContactsContract
 import android.telecom.TelecomManager
 import android.telephony.TelephonyManager
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.bitcall.ai.BitAi
+import app.bitcall.ai.Cloud
+import app.bitcall.ai.KeyVault
+import app.bitcall.ai.ModelCatalog
+import app.bitcall.ai.ModelManager
+import app.bitcall.ai.ModelRole
+import app.bitcall.ai.ModelSpec
+import app.bitcall.ai.ModelStatus
+import app.bitcall.assist.ChipSound
 import app.bitcall.data.BitSettings
 import app.bitcall.data.Blocklist
+import app.bitcall.data.NotesStore
 import app.bitcall.data.Phone
 import app.bitcall.data.Settings
 import app.bitcall.telecom.RecorderService
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 
+/** Every settings page. [icon] is a sprite name; pages are listed under [group] in this order. */
 enum class Section(val title: String, val icon: String, val group: String) {
-    AI("On-device AI (beta)", "🧠", "Bitcall AI"),
-    CLOUD("Cloud AI boost (optional)", "☁", "Bitcall AI"),
-    SPAM("Caller ID & spam", "⚠", "Call Assist"),
-    SCREEN("Call Screen", "🛡", "Call Assist"),
-    HOLD("Hold for Me", "⏸", "Call Assist"),
-    NOTES("Call Notes", "🗒", "Call Assist"),
-    CUE("Magic Cue", "✨", "Call Assist"),
-    RECORD("Call recording", "●", "Call Assist"),
-    THEME("Theme & key colors", "🎨", "General"),
-    AUDIO("Call audio & headphones", "🎧", "General"),
-    ACCESS("Accessibility & driving", "🚗", "General"),
-    PRIVACY("Privacy & data", "🔒", "General"),
-    SOUNDS("Sounds & ringtone", "♪", "General"),
-    DND("Do Not Disturb schedule", "☾", "General"),
-    BLOCKED("Blocked numbers", "⊘", "General"),
-    REPLIES("Quick responses", "💬", "General"),
-    SPEED("Speed dial", "⚡", "General"),
-    ACCOUNTS("Calling accounts", "☏", "General"),
-    VOICEMAIL("Voicemail", "◎", "General"),
-    TOUR("How-to tour", "❓", "General"),
+    SPAM("Caller ID & spam", "invader", "Calls"),
+    SCREEN("Call Screen", "shield", "Calls"),
+    BLOCKED("Blocked numbers", "block", "Calls"),
+    HOLD("Hold for Me", "hourglass", "Calls"),
+    RECORD("Call recording", "record", "Calls"),
+    DND("Do Not Disturb", "moon", "Calls"),
+    REPLIES("Quick replies", "chat", "Calls"),
+    SPEED("Speed dial", "bolt", "Calls"),
+    THEME("Theme & key colours", "palette", "Look & sound"),
+    SOUNDS("Sounds & ringtone", "music", "Look & sound"),
+    AUDIO("Call audio & headphones", "headphones", "Look & sound"),
+    ACCESS("Large text & driving", "car", "Look & sound"),
+    AI("On-device AI (beta)", "brain", "AI"),
+    CLOUD("Cloud boost (optional)", "cloud", "AI"),
+    NOTES("Call notes", "note", "AI"),
+    CUE("Magic Cue", "sparkle", "AI"),
+    PRIVACY("Privacy & data", "lock", "Privacy"),
+    TOUR("How-to tour", "help", "Help"),
+    VOICEMAIL("Voicemail setup", "voicemail", "Help"),
+    ACCOUNTS("SIMs & calling accounts", "signal", "Help"),
 }
 
 @Composable
 fun SettingsScreen(onBack: () -> Unit, onChanged: () -> Unit, initial: Section? = null) {
     val p = LocalPalette.current
-    var open by remember { mutableStateOf(initial) }
-    BackHandler(open != null) { open = null }
+    var open by rememberSaveable { mutableStateOf(initial) }
+    val mainScroll = rememberScrollState()
+    // One step at a time: page, then the list, then out.
+    fun back() { if (open != null) open = null else onBack() }
+    BackHandler { back() }
 
-    Column(Modifier.fillMaxSize()) {
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(4.dp)) {
-            IconButton(onClick = { if (open != null) open = null else onBack() }) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = p.text)
+    BoxWithConstraints(Modifier.fillMaxSize().imePadding()) {
+        val wide = maxWidth >= 600.dp
+        val sec = open
+        Column(Modifier.fillMaxSize()) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                PixelIconButton("back", "Back") { back() }
+                Text(if (sec == null || wide) "SETTINGS" else sec.title.uppercase(), style = px(14, p.text), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 4.dp))
             }
-            Text(open?.title?.uppercase() ?: "SETTINGS", style = px(12, p.text))
-        }
-        LazyColumn(Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
-            val sec = open
-            if (sec != null) {
-                item { Card(Modifier.fillMaxWidth()) { SectionBody(sec, onChanged) } }
-            } else {
-                Section.entries.groupBy { it.group }.forEach { (group, sections) ->
-                    item { SectionTitle(group) }
-                    item {
-                        Column(Modifier.clip(pixelShape()).background(p.surface)) {
-                            sections.forEachIndexed { i, s ->
-                                Row(
-                                    Modifier.fillMaxWidth().clickable { open = s }.padding(horizontal = 16.dp, vertical = 18.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(s.icon, style = px(12, p.accent), modifier = Modifier.size(32.dp))
-                                    Text(s.title, style = px(10, p.text))
-                                }
-                                if (i < sections.lastIndex) Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp).size(height = 2.dp, width = 0.dp).background(p.bg))
-                            }
-                        }
+            when {
+                wide -> Row(Modifier.fillMaxSize()) {
+                    Box(Modifier.weight(0.42f)) { SectionList(mainScroll, sec) { open = it } }
+                    Box(Modifier.width(ART_PX).fillMaxHeight().background(p.surface2))
+                    Box(Modifier.weight(0.58f).fillMaxHeight()) {
+                        if (sec != null) SectionPage(sec, titled = true, onChanged, onBack)
+                        else Scrolls { EmptyState("PICK ANYTHING", "Tap a line on the left to change it.", anim = "idle") }
                     }
                 }
-                item {
-                    val ctx = LocalContext.current
-                    val version = remember { runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull() ?: "?" }
-                    Text("bitcall $version · 128bit family", style = px(7, p.dim), modifier = Modifier.padding(vertical = 24.dp))
-                }
+                sec != null -> SectionPage(sec, titled = false, onChanged, onBack)
+                else -> SectionList(mainScroll, null) { open = it }
             }
         }
     }
 }
 
+@Composable
+private fun SectionList(scroll: ScrollState, selected: Section?, onOpen: (Section) -> Unit) {
+    val p = LocalPalette.current
+    val context = LocalContext.current
+    val version = remember { runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: "?" }
+    Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(horizontal = 12.dp)) {
+        Section.entries.groupBy { it.group }.entries.forEachIndexed { g, (group, sections) ->
+            Text(group.uppercase(), style = px(9, p.accent), modifier = Modifier.padding(start = 4.dp, top = if (g == 0) 0.dp else 12.dp, bottom = 6.dp))
+            Column(Modifier.fillMaxWidth().drawBehind { pixelPanel(p.surface, lighten(p.surface2, 0.22f), darken(p.bg, 0.8f)) }.padding(ART_PX * 2)) {
+                sections.forEach { s ->
+                    Row(
+                        Modifier.fillMaxWidth().then(if (s == selected) Modifier.background(p.surface2) else Modifier).clickable(role = Role.Button) { onOpen(s) }
+                            .heightIn(min = 52.dp).padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        PixelIcon(s.icon)
+                        Text(s.title, style = px(11, p.text), modifier = Modifier.weight(1f))
+                        PixelIcon("chevron", size = 16.dp)
+                    }
+                }
+            }
+        }
+        Text("bitcall $version · 128bit family", style = px(8, p.dim), modifier = Modifier.padding(vertical = 20.dp))
+    }
+}
+
+@Composable
+private fun SectionPage(sec: Section, titled: Boolean, onChanged: () -> Unit, onExit: () -> Unit) = key(sec) {
+    val p = LocalPalette.current
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start = 12.dp, end = 12.dp, bottom = 24.dp)) {
+        if (titled) Row(Modifier.padding(bottom = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            PixelIcon(sec.icon); Text(sec.title.uppercase(), style = px(12, p.text))
+        }
+        Card(Modifier.fillMaxWidth()) { SectionBody(sec, onChanged, onExit) }
+    }
+}
+
+/* --- building blocks --------------------------------------------------------------------- */
+
+/** A setting: the whole row flips the switch. */
 @Composable
 private fun Toggle(label: String, sub: String?, on: Boolean, set: (BitSettings, Boolean) -> BitSettings) {
     val p = LocalPalette.current
-    Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text(label, style = px(9, p.text))
-            sub?.let { Text(it, style = px(7, p.dim), modifier = Modifier.padding(top = 6.dp)) }
+    Row(
+        Modifier.fillMaxWidth().toggleable(on, role = Role.Switch) { v -> Settings.update { set(it, v) } }.heightIn(min = 60.dp).padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(label, style = px(11, p.text))
+            sub?.let { Text(it, style = px(9, p.dim)) }
         }
-        Switch(on, { v -> Settings.update { set(it, v) } }, colors = SwitchDefaults.colors(checkedTrackColor = p.accent))
+        PixelSwitch(on, null)
     }
 }
 
-/** Do Not Disturb access lets bitcall pause phone DND while a ★ favorite rings, so the call screen shows too. */
 @Composable
-private fun DndAccessRow() {
+private fun Info(text: String, icon: String? = null) {
     val p = LocalPalette.current
-    val context = LocalContext.current
-    val nm = context.getSystemService(NotificationManager::class.java)
-    var granted by remember { mutableStateOf(nm.isNotificationPolicyAccessGranted) }
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
-    DisposableEffect(lifecycle) {
-        val obs = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_RESUME) granted = nm.isNotificationPolicyAccessGranted }
-        lifecycle.addObserver(obs)
-        onDispose { lifecycle.removeObserver(obs) }
+    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (icon != null) PixelIcon(icon)
+        Text(text, style = px(9, p.dim), modifier = Modifier.weight(1f))
     }
-    if (granted) {
-        Info("✓ Do Not Disturb access is on. During phone DND, favorites ring (on the alarm sound) and pop up the call screen. Your DND stays on.")
-    } else {
-        Info("Favorites already ring during phone DND, on the alarm sound. Give bitcall Do Not Disturb access so the call screen pops up too. Your DND stays on.")
-        Row(Modifier.padding(bottom = 8.dp)) {
-            PixelChip("☾ ALLOW DND ACCESS", false) {
-                context.startActivity(Intent(android.provider.Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
+}
+
+@Composable
+private fun Label(text: String) = Text(text, style = px(10, LocalPalette.current.accent), modifier = Modifier.padding(top = 14.dp, bottom = 6.dp))
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun Chips(content: @Composable () -> Unit) =
+    FlowRow(Modifier.padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { content() }
+
+/** One line with an icon and, on the right, a button that removes or undoes it. */
+@Composable
+private fun RemovableRow(icon: String, text: String, removeLabel: String, onRemove: () -> Unit) {
+    val p = LocalPalette.current
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        PixelIcon(icon)
+        Text(text, style = px(10, p.text), modifier = Modifier.weight(1f))
+        PixelIconButton("close", removeLabel, onClick = onRemove)
+    }
+}
+
+/** Colour squares to pick from; [none] is the label of the "no colour of my own" choice. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun SwatchGrid(selected: Long?, none: String?, onPick: (Long?) -> Unit) {
+    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (none != null) BigChip(none, selected == null) { onPick(null) }
+        SWATCHES.forEachIndexed { i, sw ->
+            PixelButton(Color(sw), Modifier.size(48.dp).semantics { contentDescription = "Colour ${i + 1}"; this.selected = selected == sw }, onClick = { onPick(sw) }) {
+                if (selected == sw) PixelIcon("check", size = 16.dp, tint = onColor(Color(sw)))
             }
         }
     }
 }
 
-@Composable
-private fun Info(text: String) {
-    val p = LocalPalette.current
-    Text(text, style = px(7, p.dim), modifier = Modifier.padding(vertical = 8.dp))
-}
+/* --- pages ------------------------------------------------------------------------------- */
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SectionBody(section: Section, onChanged: () -> Unit) {
-    val p = LocalPalette.current
+private fun SectionBody(section: Section, onChanged: () -> Unit, onExit: () -> Unit) {
     val s = LocalBitSettings.current
     val context = LocalContext.current
     when (section) {
         Section.SPAM -> {
-            Info("Unknown callers that you flag as spam, or whose number fails carrier verification (spoofed), get the 👾 ENEMY badge.")
-            Toggle("Block flagged spam", "Reject calls from numbers you marked 👾 before they ring", s.rejectSpam) { b, v -> b.copy(rejectSpam = v) }
-            Text("FLAGGED NUMBERS (${s.spamNumbers.size})", style = px(8, p.accent), modifier = Modifier.padding(top = 12.dp))
-            s.spamNumbers.forEach { k ->
-                Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("👾 " + Phone.pretty(k), style = px(8, p.text), modifier = Modifier.weight(1f))
-                    Text("✕", style = px(10, p.bad), modifier = Modifier.clickable { toggleSpam(k) }.padding(8.dp))
-                }
-            }
+            Info("Numbers you mark as spam, or that fail the carrier's check, get the invader badge.", "invader")
+            Toggle("Block spam", "Hang up on numbers you marked before they ring", s.rejectSpam) { b, v -> b.copy(rejectSpam = v) }
+            Label("MARKED AS SPAM (${s.spamNumbers.size})")
+            if (s.spamNumbers.isEmpty()) Info("None yet. Tap a call in Recents, then MORE, then SPAM.")
+            s.spamNumbers.forEach { k -> RemovableRow("invader", Phone.pretty(k), "Not spam") { toggleSpam(k) } }
         }
         Section.SCREEN -> {
-            Info("Uses Android's official call-screening service. It runs before your phone rings.")
-            Toggle("Silence unknown callers", "Calls from numbers not in your contacts go straight to your call log & voicemail", s.silenceUnknown) { b, v -> b.copy(silenceUnknown = v) }
-            Toggle("Block flagged spam", null, s.rejectSpam) { b, v -> b.copy(rejectSpam = v) }
-            Info("A full AI answering assistant (Google-style Call Screen that talks to the caller) needs calls routed through a calling service such as Twilio. That's planned for a later version.")
+            Info("Bitcall can check a call before your phone rings.", "shield")
+            Toggle("Silence unknown callers", "People not in your contacts go to Recents and voicemail without ringing", s.silenceUnknown) { b, v -> b.copy(silenceUnknown = v) }
+            Toggle("Block spam", "Hang up on numbers you marked as spam", s.rejectSpam) { b, v -> b.copy(rejectSpam = v) }
+            Info("An assistant that answers and talks to the caller isn't possible yet. It would need calls to go through an outside service.")
         }
         Section.HOLD -> {
-            Toggle("Hold for Me", "Shows a HOLD FOR ME button during calls", s.holdForMe) { b, v -> b.copy(holdForMe = v) }
-            Info("EXPERIMENTAL. Puts the call on speaker, mutes you, and listens through the mic for a person (\"hello\", \"thanks for holding\"…). When someone picks up you get a 1-UP jingle + vibration. Android doesn't let apps hear call audio directly, so this is hit or miss: keep the phone near you and the volume up.")
+            Toggle("Hold for Me", "Adds a HOLD FOR ME button during calls", s.holdForMe) { b, v -> b.copy(holdForMe = v) }
+            Info("Experimental. It puts the call on speaker, mutes you and listens for a person. When someone picks up you get a jingle and a buzz. It can miss, so keep the phone close and the volume up.", "hourglass")
         }
         Section.NOTES -> {
-            Toggle("Live transcript", "Transcribe calls automatically (puts calls on speaker)", s.liveTranscript) { b, v -> b.copy(liveTranscript = v) }
-            Info("Type notes during any call from the NOTES button. Notes and transcripts are saved with the call in Recents (🗒). Transcripts use the speaker + mic workaround, so they're best effort.")
+            Toggle("Live transcript", "Writes down calls as you talk. Puts them on speaker", s.liveTranscript) { b, v -> b.copy(liveTranscript = v) }
+            Info("Tap NOTES during a call to write something down, or add a note later from Recents. Transcripts listen through the speaker, so they won't be perfect.", "note")
         }
         Section.CUE -> {
-            Toggle("Magic Cue", "Show helpful info during calls", s.magicCue) { b, v -> b.copy(magicCue = v) }
-            Info("During a call, Magic Cue shows what your phone knows about the caller: email, company, address, birthday, your last calls, your notes from previous calls, and upcoming calendar events with them. Everything stays on the phone.")
+            Toggle("Magic Cue", "Show helpful facts during calls", s.magicCue) { b, v -> b.copy(magicCue = v) }
+            Info("Shows what your phone already knows about the caller: email, address, birthday, last calls, your notes and calendar plans. It all stays on the phone.", "sparkle")
         }
         Section.RECORD -> {
-            Toggle("Record every call", "Starts recording as soon as a call connects", s.autoRecord) { b, v -> b.copy(autoRecord = v) }
-            Toggle("Use speaker while recording", "Needed to capture the other person's voice", s.recordOnSpeaker) { b, v -> b.copy(recordOnSpeaker = v) }
-            Info("Recordings save to the Recordings/Bitcall folder on your phone and play back from Recents.\n\nEvery recording starts by announcing: \"${RecorderService.NOTICE}\" Canada requires the consent of at least one person on the call, and the announcement lets everyone know. This can't be turned off.\n\nAndroid blocks apps from the call audio itself, so Bitcall records the microphone with the call on speaker. Studio-quality recording of both sides needs the Twilio route (planned) or a rooted phone.")
+            Toggle("Record every call", "Starts as soon as a call connects", s.autoRecord) { b, v -> b.copy(autoRecord = v) }
+            Toggle("Use speaker while recording", "Needed to hear the other person", s.recordOnSpeaker) { b, v -> b.copy(recordOnSpeaker = v) }
+            Info("Every recording starts by saying \"${RecorderService.NOTICE}\" so everyone knows. This can't be turned off.", "info")
+            Info("Recordings are saved in Recordings/Bitcall on your phone and play from Recents. Android won't let apps record the call itself, so Bitcall records through the microphone.", "record")
         }
         Section.THEME -> ThemeEditor()
         Section.AI -> AiSettings()
         Section.CLOUD -> CloudBoostPanel()
         Section.TOUR -> {
-            Info("A quick pixel tour of the hidden tricks: long-press keys, swipes, voice dial, call controls and the AI settings.")
-            Row { PixelChip("▶ REPLAY THE TOUR", true) { Settings.update { it.copy(tourSeen = false) }; onChanged() } }
-            Info("It starts when you go back to the home screen.")
+            Info("Bit shows you around: keypad tricks, swipes, call buttons and the AI settings.", "help")
+            Chips { BigChip("▶ REPLAY THE TOUR", true) { Settings.update { it.copy(tourSeen = false) }; onChanged(); onExit() } }
         }
         Section.ACCESS -> {
-            Toggle("Large text", "Bigger text everywhere in Bitcall", s.largeText) { b, v -> b.copy(largeText = v) }
-            Toggle("Driving mode", "Big favourite buttons and voice dial on the home screen; calls go on speaker unless you're on headphones or car Bluetooth", s.drivingMode) { b, v -> b.copy(drivingMode = v) }
-            Toggle("Assisted dialing", "When you're roaming outside Canada/US, 10-digit numbers get +1 so they still connect", s.assistedDialing) { b, v -> b.copy(assistedDialing = v) }
+            Toggle("Large text", "Bigger letters everywhere in Bitcall", s.largeText) { b, v -> b.copy(largeText = v) }
+            Toggle("Driving mode", "Giant favourite buttons and voice dial. Calls go to speaker unless you use headphones or car Bluetooth", s.drivingMode) { b, v -> b.copy(drivingMode = v) }
+            Toggle("Call home from abroad", "Outside Canada and the US, adds +1 to 10-digit numbers so they connect", s.assistedDialing) { b, v -> b.copy(assistedDialing = v) }
         }
         Section.PRIVACY -> PrivacyPanel(onChanged)
         Section.AUDIO -> {
-            Toggle("Auto-switch to headphones", "When headphones connect during a call, the call moves to them", s.autoHeadphones) { b, v -> b.copy(autoHeadphones = v) }
-            Info("Watches never get call audio automatically. If Android sends a call to your watch on its own, Bitcall moves it back to your headphones or the phone. You can still pick the watch from 🎧 AUDIO during a call.")
-            Text("NEVER AUTO-CONNECT (${s.neverAutoAudio.size})", style = px(8, p.accent), modifier = Modifier.padding(top = 12.dp))
-            if (s.neverAutoAudio.isEmpty()) Info("During a call, long-press a device in 🎧 AUDIO to add it here.")
-            s.neverAutoAudio.sorted().forEach { name ->
-                Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("🎧 $name", style = px(9, p.text), modifier = Modifier.weight(1f))
-                    Text("✕", style = px(10, p.bad), modifier = Modifier.clickable { Settings.update { it.copy(neverAutoAudio = it.neverAutoAudio - name) } }.padding(8.dp))
-                }
-            }
+            Toggle("Switch to headphones", "When headphones connect during a call, the call moves to them", s.autoHeadphones) { b, v -> b.copy(autoHeadphones = v) }
+            Info("Watches never get your calls on their own. If Android sends one there, Bitcall moves it back. You can still pick your watch from AUDIO during a call.", "watch")
+            Label("NEVER SWITCH TO THESE (${s.neverAutoAudio.size})")
+            if (s.neverAutoAudio.isEmpty()) Info("During a call, tap AUDIO and hold a device to add it here.")
+            s.neverAutoAudio.sorted().forEach { name -> RemovableRow("headphones", name, "Allow $name again") { Settings.update { it.copy(neverAutoAudio = it.neverAutoAudio - name) } } }
         }
-        Section.SOUNDS -> {
-            Toggle("8-bit keypad sounds", "Every key plays its own chiptune note", s.keySounds) { b, v -> b.copy(keySounds = v) }
-            Toggle("Chiptune ringtone", "Off = your normal system ringtone", s.chipRingtone) { b, v -> b.copy(chipRingtone = v) }
-            Row(Modifier.padding(top = 8.dp)) { PixelChip("▶ PREVIEW", false) { app.bitcall.assist.ChipSound.powerUp() } }
-        }
-        Section.DND -> {
-            Toggle("Quiet hours", "Silence calls during the schedule below", s.dndEnabled) { b, v -> b.copy(dndEnabled = v) }
-            Row(Modifier.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                PixelChip("FROM ${hhmm(s.dndStart)}", false) {
-                    TimePickerDialog(context, { _, h, m -> Settings.update { it.copy(dndStart = h * 60 + m) } }, s.dndStart / 60, s.dndStart % 60, false).show()
-                }
-                PixelChip("TO ${hhmm(s.dndEnd)}", false) {
-                    TimePickerDialog(context, { _, h, m -> Settings.update { it.copy(dndEnd = h * 60 + m) } }, s.dndEnd / 60, s.dndEnd % 60, false).show()
-                }
-            }
-            Toggle("Let ★ favorites through", "Rings through your phone's own Do Not Disturb, on the alarm sound, even if the ringer is on vibrate", s.dndAllowFavorites) { b, v -> b.copy(dndAllowFavorites = v) }
-            if (s.dndAllowFavorites) DndAccessRow()
-            Info("Silenced calls still show in Recents. Everyone except ★ favorites follows your phone's own Do Not Disturb.")
-            RingThroughCheck()
-        }
-        Section.BLOCKED -> {
-            var refresh by remember { mutableIntStateOf(0) }
-            val blocked = remember(refresh) { Blocklist.all(context) }
-            var add by remember { mutableStateOf("") }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                OutlinedTextField(add, { add = it }, Modifier.weight(1f), singleLine = true, textStyle = px(10, p.text), placeholder = { Text("NUMBER", style = px(8, p.dim)) })
-                PixelChip("⊘ BLOCK", false) { if (add.isNotBlank() && Blocklist.block(context, add.trim())) { add = ""; refresh++; onChanged() } }
-            }
-            if (blocked.isEmpty()) Info("No blocked numbers. Blocked callers never ring and go straight to the log.")
-            blocked.forEach { (_, n) ->
-                Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("⊘ " + Phone.pretty(n), style = px(8, p.text), modifier = Modifier.weight(1f))
-                    Text("UNBLOCK", style = px(7, p.accent), modifier = Modifier.clickable { Blocklist.unblock(context, n); refresh++ }.padding(8.dp))
-                }
-            }
-        }
+        Section.SOUNDS -> SoundsPanel()
+        Section.DND -> DndPanel()
+        Section.BLOCKED -> BlockedPanel(onChanged)
         Section.REPLIES -> {
-            Info("Shown when you decline a call with REPLY. The text goes out by SMS from your number.")
-            s.quickReplies.forEachIndexed { i, r ->
-                OutlinedTextField(
-                    r, { v -> Settings.update { it.copy(quickReplies = it.quickReplies.toMutableList().also { l -> l[i] = v }) } },
-                    Modifier.fillMaxWidth().padding(vertical = 4.dp), textStyle = px(9, p.text),
-                )
+            var version by rememberSaveable { mutableIntStateOf(0) }
+            Info("Tap REPLY on an incoming call to send one of these as a text.", "chat")
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                key(version) { s.quickReplies.indices.forEach { i -> key(i) { ReplyField(i) } } }
             }
+            Chips { BigChip("🔄 START OVER") { Settings.update { it.copy(quickReplies = BitSettings.DEFAULT_REPLIES) }; version++ } }
         }
         Section.SPEED -> {
-            Info("Long-press 2–9 on the keypad to call. Long-press an empty key to set it. Long-press 1 for voicemail.")
+            Info("Hold 2 to 9 on the keypad to call. Hold an empty key to set it. Hold 1 for voicemail.", "bolt")
+            val p = LocalPalette.current
             (2..9).forEach { d ->
-                Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("$d  ", style = px(12, p.key(d - 1, s)))
-                    Text(s.speedDial[d]?.let(Phone::pretty) ?: "—", style = px(9, p.text), modifier = Modifier.weight(1f))
-                    if (s.speedDial[d] != null) Text("✕", style = px(10, p.bad), modifier = Modifier.clickable { Settings.update { it.copy(speedDial = it.speedDial - d) } }.padding(8.dp))
+                Row(Modifier.fillMaxWidth().heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    val c = p.key(d - 1, s)
+                    Box(Modifier.size(40.dp).drawBehind { pixelBlock(c, 0f, 0f, size.width, size.height, ap().toFloat()) }, contentAlignment = Alignment.Center) { Text("$d", style = px(13, onColor(c))) }
+                    Text(s.speedDial[d]?.let(Phone::pretty) ?: "Empty", style = px(11, if (s.speedDial[d] != null) p.text else p.dim), modifier = Modifier.weight(1f))
+                    if (s.speedDial[d] != null) PixelIconButton("close", "Clear key $d") { Settings.update { it.copy(speedDial = it.speedDial - d) } }
                 }
             }
         }
         Section.ACCOUNTS -> {
-            Info("SIMs and calling accounts are managed by Android.")
-            Row { PixelChip("OPEN CALLING ACCOUNTS", false) { runCatching { context.startActivity(Intent(TelecomManager.ACTION_CHANGE_PHONE_ACCOUNTS)) } } }
+            Info("Android looks after your SIM cards and calling accounts.", "signal")
+            Chips { BigChip("OPEN CALLING ACCOUNTS") { safeStart(context, Intent(TelecomManager.ACTION_CHANGE_PHONE_ACCOUNTS)) } }
         }
         Section.VOICEMAIL -> {
-            Info("Carrier voicemail settings (number, greeting, visual voicemail).")
-            Row { PixelChip("OPEN VOICEMAIL SETTINGS", false) { runCatching { context.startActivity(Intent(TelephonyManager.ACTION_CONFIGURE_VOICEMAIL)) } } }
+            Info("Your carrier runs your voicemail. Its number and greeting are set here.", "voicemail")
+            Chips { BigChip("OPEN VOICEMAIL SETTINGS") { safeStart(context, Intent(TelephonyManager.ACTION_CONFIGURE_VOICEMAIL)) } }
         }
+    }
+}
+
+/** Typing stays local; the text is saved once you pause (or leave), and an empty box is never saved. */
+@Composable
+private fun ReplyField(i: Int) {
+    var text by rememberSaveable { mutableStateOf(Settings.now.quickReplies.getOrElse(i) { "" }) }
+    val latest by rememberUpdatedState(text)
+    var typed by remember { mutableStateOf(false) }
+    fun save() {
+        val t = latest.trim()
+        if (!typed || t.isEmpty() || i !in Settings.now.quickReplies.indices || Settings.now.quickReplies[i] == t) return
+        Settings.update { it.copy(quickReplies = it.quickReplies.toMutableList().also { l -> l[i] = t }) }
+    }
+    LaunchedEffect(text) { delay(500); save(); typed = false }
+    DisposableEffect(Unit) { onDispose { save() } }
+    PixelTextField(text, { text = it; typed = true }, Modifier.fillMaxWidth(), label = "Reply ${i + 1}", singleLine = false, error = text.isBlank())
+}
+
+@Composable
+private fun BlockedPanel(onChanged: () -> Unit) {
+    val context = LocalContext.current
+    val app = context.applicationContext
+    var refresh by remember { mutableIntStateOf(0) }
+    OnResume { refresh++ }
+    val blocked by produceState<List<Pair<Long, String>>?>(null, refresh) { value = withContext(Dispatchers.IO) { Blocklist.all(app) } }
+    var add by rememberSaveable { mutableStateOf("") }
+    fun block() {
+        val n = add.trim()
+        if (n.none { it.isDigit() }) return
+        var ok = false
+        RecentJobs.io(context, then = { if (ok) add = ""; refresh++; onChanged() }) {
+            ok = Blocklist.block(app, n)
+            if (ok) "Blocked." else "Couldn't block. Bitcall must be your phone app."
+        }
+    }
+    Info("Blocked numbers can't call or text you.", "block")
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        PixelTextField(
+            add, { add = it }, Modifier.weight(1f), placeholder = "Phone number", onClear = { add = "" },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone, imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { block() }),
+        )
+        BigChip("BLOCK", color = if (add.isBlank()) null else LocalPalette.current.bad) { block() }
+    }
+    Label("BLOCKED (${blocked?.size ?: "..."})")
+    if (blocked?.isEmpty() == true) Info("Nobody is blocked.")
+    blocked?.forEach { (_, n) ->
+        RemovableRow("block", Phone.pretty(n), "Unblock ${Phone.pretty(n)}") { RecentJobs.io(context, then = { refresh++; onChanged() }) { Blocklist.unblock(app, n); "Unblocked." } }
+    }
+}
+
+/* --- sounds ------------------------------------------------------------------------------ */
+
+// TODO(integrate): use s.defaultTune, and it.copy(defaultTune = i), once the setting exists; until then tune 0 always plays.
+private fun defaultTuneOf(@Suppress("UNUSED_PARAMETER") s: BitSettings): Int = 0
+private fun setDefaultTune(@Suppress("UNUSED_PARAMETER") i: Int) {}
+
+@Composable
+private fun SoundsPanel() {
+    val s = LocalBitSettings.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var phoneTone by remember { mutableStateOf<android.media.Ringtone?>(null) }
+    DisposableEffect(Unit) { onDispose { phoneTone?.stop() } }
+    fun chip(i: Int) = scope.launch(Dispatchers.Default) { ChipSound.preview(i) }
+    Toggle("Keypad sounds", "Every key plays its own chiptune note", s.keySounds) { b, v -> b.copy(keySounds = v) }
+    Toggle("Chiptune ringtone", "Off means your phone's own ringtone", s.chipRingtone) { b, v -> b.copy(chipRingtone = v) }
+    if (s.chipRingtone) {
+        Label("RINGTONE")
+        Chips {
+            ChipSound.TUNES.forEachIndexed { i, (label, _) -> BigChip("♪ $label", i == defaultTuneOf(s)) { setDefaultTune(i); chip(i) } }
+        }
+    }
+    Chips {
+        BigChip("▶ PREVIEW", color = LocalPalette.current.good) {
+            if (s.chipRingtone) chip(defaultTuneOf(s))
+            else scope.launch {
+                phoneTone?.stop()
+                val tone = withContext(Dispatchers.IO) {
+                    runCatching { RingtoneManager.getRingtone(context, RingtoneManager.getActualDefaultRingtoneUri(context, RingtoneManager.TYPE_RINGTONE))?.apply { play() } }.getOrNull()
+                }
+                phoneTone = tone
+                if (tone == null) toast(context, "Your phone has no ringtone set.") else { delay(5000); tone.stop() }
+            }
+        }
+    }
+    Info("People can have their own tune: open them in People and pick one.", "person")
+}
+
+/* --- do not disturb ---------------------------------------------------------------------- */
+
+@Composable
+private fun DndPanel() {
+    val s = LocalBitSettings.current
+    var picking by rememberSaveable { mutableStateOf<String?>(null) }
+    Toggle("Quiet hours", "Calls don't ring between these times", s.dndEnabled) { b, v -> b.copy(dndEnabled = v) }
+    Chips {
+        BigChip("FROM ${hhmm(s.dndStart)}", s.dndEnabled) { picking = "from" }
+        BigChip("TO ${hhmm(s.dndEnd)}", s.dndEnabled) { picking = "to" }
+    }
+    Toggle("Let favourites through", "Their calls ring on the alarm sound, even during your phone's Do Not Disturb", s.dndAllowFavorites) { b, v -> b.copy(dndAllowFavorites = v) }
+    if (s.dndAllowFavorites) DndAccessRow()
+    Info("Silenced calls still show in Recents.")
+    RingThroughCheck()
+    when (picking) {
+        "from" -> TimeDialog("Quiet from", s.dndStart, { picking = null }) { m -> Settings.update { it.copy(dndStart = m) }; picking = null }
+        "to" -> TimeDialog("Quiet until", s.dndEnd, { picking = null }) { m -> Settings.update { it.copy(dndEnd = m) }; picking = null }
+    }
+}
+
+/** Do Not Disturb access lets bitcall pause phone DND while a favourite rings, so the call screen shows too. */
+@Composable
+private fun DndAccessRow() {
+    val context = LocalContext.current
+    val nm = remember { context.getSystemService(NotificationManager::class.java) }
+    var granted by remember { mutableStateOf(nm?.isNotificationPolicyAccessGranted == true) }
+    OnResume { granted = nm?.isNotificationPolicyAccessGranted == true }
+    if (granted) Info("Do Not Disturb access is on, so the call screen pops up too. Your Do Not Disturb stays on.", "check")
+    else {
+        Info("Give Bitcall Do Not Disturb access so the call screen pops up too. Your Do Not Disturb stays on.", "warning")
+        Chips { BigChip("☾ ALLOW ACCESS") { safeStart(context, Intent(android.provider.Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)) } }
     }
 }
 
 private fun hhmm(min: Int) = "%d:%02d %s".format(((min / 60) + 11) % 12 + 1, min % 60, if (min < 720) "AM" else "PM")
 
-/** Palette picker + per-key colour editor: tap a key to cycle it through the swatches. */
-@OptIn(ExperimentalLayoutApi::class)
+/** Pick a time with big arrows. Minutes move in fives. */
+@Composable
+private fun TimeDialog(title: String, start: Int, onDismiss: () -> Unit, onPick: (Int) -> Unit) {
+    val p = LocalPalette.current
+    var m by rememberSaveable { mutableIntStateOf(start) }
+    fun step(by: Int) { m = Math.floorMod(m + by, 1440) }
+    fun minute(by: Int) { val h = m / 60; m = h * 60 + Math.floorMod(Math.floorDiv(m % 60 + if (by > 0) 5 else -1, 5) * 5, 60) }
+    PixelDialog(title, onDismiss, icon = "moon", confirm = "SET", onConfirm = { onPick(m) }) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
+            Stepper("%d".format(((m / 60) + 11) % 12 + 1), "hour") { step(it * 60) }
+            Text(":", style = px(22, p.text))
+            Stepper("%02d".format(m % 60), "minute") { minute(it) }
+            BigChip(if (m < 720) "AM" else "PM", true) { step(720) }
+        }
+    }
+}
+
+@Composable
+private fun Stepper(value: String, what: String, onStep: (Int) -> Unit) {
+    val p = LocalPalette.current
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        PixelIconButton("arrow_up", "Later $what") { onStep(1) }
+        Text(value, style = px(22, p.text))
+        PixelIconButton("arrow_down", "Earlier $what") { onStep(-1) }
+    }
+}
+
+/* --- theme ------------------------------------------------------------------------------- */
+
+/** Palette picker + per-key colour editor: tap a key, then a colour. */
 @Composable
 private fun ThemeEditor() {
     val p = LocalPalette.current
     val s = LocalBitSettings.current
-    var selectedKey by remember { mutableStateOf<Int?>(null) }
+    var selectedKey by rememberSaveable { mutableStateOf<Int?>(null) }
 
-    Text("PALETTE", style = px(8, p.accent))
-    FlowRow(Modifier.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        PALETTES.forEach { pal -> PixelChip(pal.label, pal.id == s.palette) { Settings.update { it.copy(palette = pal.id) } } }
+    Label("PALETTE")
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        PALETTES.forEach { pal ->
+            Row(
+                Modifier.fillMaxWidth().selectable(pal.id == s.palette, role = Role.RadioButton) { Settings.update { it.copy(palette = pal.id) } }
+                    .drawBehind { pixelPanel(pal.surface, if (pal.id == s.palette) p.accent else pal.surface2, darken(pal.bg, 0.8f)) }.heightIn(min = 56.dp).padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                PixelIcon(if (pal.id == s.palette) "checkbox_on" else "checkbox_off")
+                Text(pal.label, style = px(11, pal.text), modifier = Modifier.weight(1f))
+                Canvas(Modifier.size(72.dp, 24.dp)) {
+                    val w = size.width / 4
+                    val h = size.height / 3
+                    pal.keys.forEachIndexed { i, c -> drawRect(c, Offset((i % 4) * w, (i / 4) * h), Size(w, h)) }
+                }
+            }
+        }
     }
-    Toggle("CRT glow", "Scanlines and phosphor glow (dark palettes)", s.crt) { b, v -> b.copy(crt = v) }
+    Toggle("Old TV lines", "Faint lines and stars on dark palettes", s.crt) { b, v -> b.copy(crt = v) }
 
-    Text("KEY COLORS — tap a key, then a color", style = px(8, p.accent), modifier = Modifier.padding(top = 12.dp))
-    Column(Modifier.padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Label("KEY COLOURS")
+    Info("Tap a key, then pick its colour.")
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         KEYS.chunked(3).forEachIndexed { row, keys ->
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 keys.forEachIndexed { col, (d, _) ->
                     val i = row * 3 + col
                     val c = p.key(i, s)
-                    Box(
-                        Modifier.weight(1f).aspectRatio(2f).clip(pixelShape(2.dp)).background(c)
-                            .border(3.dp, if (selectedKey == i) p.text else Color.Transparent, pixelShape(2.dp))
-                            .clickable { selectedKey = i },
-                        contentAlignment = Alignment.Center,
-                    ) { Text(d, style = px(12, onColor(c))) }
+                    PixelButton(c, Modifier.weight(1f).height(56.dp), onClick = { selectedKey = if (selectedKey == i) null else i }) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (selectedKey == i) PixelIcon("chevron", size = 16.dp, tint = onColor(c))
+                            Text(d, style = px(14, onColor(c)))
+                        }
+                    }
                 }
             }
         }
     }
     selectedKey?.let { i ->
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            SWATCHES.forEach { sw ->
-                Box(
-                    Modifier.size(32.dp).clip(pixelShape(2.dp)).background(Color(sw)).border(2.dp, p.surface2, pixelShape(2.dp))
-                        .clickable { Settings.update { it.copy(keyColors = it.keyColors + (i to sw)) } },
-                )
-            }
-        }
+        Label("COLOUR FOR ${KEYS[i].first}")
+        SwatchGrid(s.keyColors[i], none = "AUTO") { c -> Settings.update { it.copy(keyColors = if (c == null) it.keyColors - i else it.keyColors + (i to c)) } }
     }
-    Row(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        PixelChip("🎲 SHUFFLE", false) {
-            val shuffled = (p.keys + SWATCHES.take(8).map { Color(it) }).shuffled().take(12)
+    Chips {
+        BigChip("🎲 SHUFFLE") {
+            val shuffled = (p.keys + SWATCHES.take(8).map { Color(it) }).distinct().shuffled().take(12)
             Settings.update { it.copy(keyColors = shuffled.mapIndexed { idx, col -> idx to colorLong(col) }.toMap()) }
         }
-        PixelChip("↺ RESET", false) { Settings.update { it.copy(keyColors = emptyMap()) } }
+        BigChip("↺ RESET", enabled = s.keyColors.isNotEmpty()) { Settings.update { it.copy(keyColors = emptyMap()) } }
     }
 }
 
 private fun colorLong(c: Color): Long =
     (((c.alpha * 255).toLong() shl 24) or ((c.red * 255).toLong() shl 16) or ((c.green * 255).toLong() shl 8) or (c.blue * 255).toLong())
 
+/* --- on-device AI ------------------------------------------------------------------------ */
+
+/** A model's state in words the page can show. */
+private sealed interface Dl {
+    data object Missing : Dl
+    data object Ready : Dl
+    data object WaitingWifi : Dl
+    data object WaitingNetwork : Dl
+    data class Running(val percent: Int) : Dl
+    data class Failed(val reason: String) : Dl
+}
+
+/** Why each model's last download failed. ModelManager forgets a failed download, so it's kept here. */
+private val downloadFailures = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+private fun failReason(code: Int) = when (code) {
+    DownloadManager.ERROR_INSUFFICIENT_SPACE -> "Not enough free space on your phone."
+    DownloadManager.ERROR_DEVICE_NOT_FOUND, DownloadManager.ERROR_FILE_ERROR, DownloadManager.ERROR_FILE_ALREADY_EXISTS -> "Couldn't save the file on your phone."
+    DownloadManager.ERROR_HTTP_DATA_ERROR, DownloadManager.ERROR_CANNOT_RESUME -> "The connection dropped."
+    404 -> "The model isn't at that address any more."
+    in 400..599 -> "The download site said no (error $code)."
+    else -> "The download stopped (error $code)."
+}
+
+/** Reads the system's download record for the detail [ModelManager.status] leaves out. Call off the main thread. */
+private fun modelState(context: Context, spec: ModelSpec): Dl {
+    val id = context.getSharedPreferences("ai_downloads", Context.MODE_PRIVATE).getLong(spec.id, -1)
+    if (id >= 0) runCatching {
+        context.getSystemService(DownloadManager::class.java)?.query(DownloadManager.Query().setFilterById(id))?.use { c ->
+            if (!c.moveToFirst()) return@use
+            fun num(col: String) = c.getLong(c.getColumnIndexOrThrow(col))
+            val reason = num(DownloadManager.COLUMN_REASON).toInt()
+            when (num(DownloadManager.COLUMN_STATUS).toInt()) {
+                DownloadManager.STATUS_FAILED -> downloadFailures[spec.id] = failReason(reason)
+                DownloadManager.STATUS_PAUSED -> when (reason) {
+                    DownloadManager.PAUSED_QUEUED_FOR_WIFI -> return Dl.WaitingWifi
+                    DownloadManager.PAUSED_WAITING_FOR_NETWORK, DownloadManager.PAUSED_WAITING_TO_RETRY -> return Dl.WaitingNetwork
+                }
+            }
+        }
+    }
+    return when (val st = ModelManager.status(context, spec)) {
+        ModelStatus.Ready -> { downloadFailures.remove(spec.id); Dl.Ready }
+        ModelStatus.Missing -> downloadFailures[spec.id]?.let { Dl.Failed(it) } ?: Dl.Missing
+        is ModelStatus.Downloading -> Dl.Running((st.fraction * 100).toInt().coerceIn(0, 100))
+    }
+}
+
 /** Opt-in on-device AI: pick a mode, download models, everything stays on the phone. */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AiSettings() {
     val p = LocalPalette.current
     val s = LocalBitSettings.current
     val context = LocalContext.current
-    var tick by remember { mutableIntStateOf(0) }
-    androidx.compose.runtime.LaunchedEffect(Unit) { while (true) { kotlinx.coroutines.delay(1000); tick++ } }
+    val app = context.applicationContext
+    val jobs by RecentJobs.states.collectAsState()
 
-    Info("Runs Qwen (via llama.cpp) and Whisper right on your phone. Nothing about your calls leaves the device. Off by default. Turn it on whenever you like.")
-    Text("MODE", style = px(8, p.accent), modifier = Modifier.padding(top = 4.dp))
-    FlowRow(Modifier.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        listOf("OFF" to "OFF", "FAST" to "FAST ONLY", "FULL" to "FULL").forEach { (id, label) ->
-            PixelChip(label, s.aiMode == id) { Settings.update { it.copy(aiMode = id, aiAsked = true) } }
+    Info("Small AI models that run on your phone, for voicemail summaries, tidy notes and smart search. Off until you turn it on.", "brain")
+    Label("MODE")
+    Chips {
+        listOf("OFF" to "OFF", "FAST" to "SMALL", "FULL" to "FULL").forEach { (id, label) ->
+            BigChip(label, s.aiMode == id) { Settings.update { it.copy(aiMode = id, aiAsked = true) } }
         }
     }
     Info(when (s.aiMode) {
-        "OFF" -> "AI is off. Smart features use simple built-in rules instead."
-        "FAST" -> "Only the small model: smart decline texts and spam sorting. Light on battery."
-        else -> "Small model during calls; the main model after calls for voicemail summaries, tidy notes and call-log questions."
+        "OFF" -> "AI is off. Simple built-in rules do the smart jobs."
+        "FAST" -> "Only the small model: decline texts and voicemail. Easy on the battery."
+        else -> "The small model during calls, the big one afterwards for summaries, notes and questions."
     })
-    if (!app.bitcall.ai.BitAi.nativeReady) {
-        Text("⚠ AI engine missing from this build.", style = px(7, p.bad), modifier = Modifier.padding(vertical = 8.dp))
-    }
+    if (!BitAi.nativeReady) Info("The AI engine isn't in this version of Bitcall.", "warning")
     if (s.aiMode == "OFF") return
-    val scope = androidx.compose.runtime.rememberCoroutineScope()
-    var test by remember { mutableStateOf<String?>(null) }
-    Row(Modifier.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-        PixelChip("▶ TEST AI", false) {
-            test = "Thinking… (first run loads the model)"
-            scope.launch { test = app.bitcall.ai.BitAi.selfTest(context) }
+
+    var kick by remember { mutableIntStateOf(0) }
+    val states by produceState(emptyMap<String, Dl>(), kick) {
+        while (true) {
+            value = withContext(Dispatchers.IO) { ModelCatalog.all.associate { it.id to modelState(app, it) } }
+            delay(1000)
         }
     }
-    test?.let { Text(it, style = px(7, p.good), modifier = Modifier.padding(bottom = 6.dp)) }
-    app.bitcall.ai.ModelRole.entries.forEach { role ->
-        if (role == app.bitcall.ai.ModelRole.MAIN && s.aiMode != "FULL") return@forEach
-        val chosen = when (role) {
-            app.bitcall.ai.ModelRole.MAIN -> s.aiMainModel
-            app.bitcall.ai.ModelRole.FAST -> s.aiFastModel
-            app.bitcall.ai.ModelRole.SPEECH -> s.aiSpeechModel
+    ModelRole.entries.forEach { role ->
+        if (role == ModelRole.MAIN && s.aiMode != "FULL") return@forEach
+        val chosen = when (role) { ModelRole.MAIN -> s.aiMainModel; ModelRole.FAST -> s.aiFastModel; ModelRole.SPEECH -> s.aiSpeechModel }
+        Label(when (role) { ModelRole.MAIN -> "BIG MODEL (AFTER CALLS)"; ModelRole.FAST -> "SMALL MODEL (DURING CALLS)"; ModelRole.SPEECH -> "SPEECH (VOICEMAIL TO TEXT)" })
+        ModelCatalog.all.filter { it.role == role }.forEach { m ->
+            ModelRow(
+                m, m.id == chosen, states[m.id],
+                onChoose = {
+                    Settings.update { when (role) { ModelRole.MAIN -> it.copy(aiMainModel = m.id); ModelRole.FAST -> it.copy(aiFastModel = m.id); ModelRole.SPEECH -> it.copy(aiSpeechModel = m.id) } }
+                },
+                onDownload = {
+                    downloadFailures.remove(m.id)
+                    RecentJobs.io(context, then = { kick++ }) { runCatching { ModelManager.download(app, m) }.fold({ null }, { "Couldn't start the download." }) }
+                },
+                onRemove = { downloadFailures.remove(m.id); RecentJobs.io(context, then = { kick++ }) { ModelManager.delete(app, m); null } },
+            )
         }
-        Text(when (role) {
-            app.bitcall.ai.ModelRole.MAIN -> "MAIN MODEL (after calls)"
-            app.bitcall.ai.ModelRole.FAST -> "FAST HELPER (during calls)"
-            app.bitcall.ai.ModelRole.SPEECH -> "SPEECH (voicemail → text)"
-        }, style = px(8, p.accent), modifier = Modifier.padding(top = 14.dp))
-        app.bitcall.ai.ModelCatalog.all.filter { it.role == role }.forEach { m ->
-            val status = remember(tick, m.id) { app.bitcall.ai.ModelManager.status(context, m) }
-            Column(Modifier.fillMaxWidth().padding(vertical = 6.dp).clickable {
-                Settings.update {
-                    when (role) {
-                        app.bitcall.ai.ModelRole.MAIN -> it.copy(aiMainModel = m.id)
-                        app.bitcall.ai.ModelRole.FAST -> it.copy(aiFastModel = m.id)
-                        app.bitcall.ai.ModelRole.SPEECH -> it.copy(aiSpeechModel = m.id)
-                    }
+    }
+    var test by rememberSaveable { mutableStateOf<String?>(null) }
+    val busy = jobs["selftest"]?.busy != null
+    Label("TRY IT")
+    Chips {
+        BigChip("▶ TEST AI", enabled = !busy) {
+            test = null
+            RecentJobs.run("selftest", "Thinking... the first try takes a while.") { test = BitAi.selfTest(app); null }
+        }
+    }
+    JobLine(jobs["selftest"])
+    test?.let { IconText(it, px(9, p.text)) }
+}
+
+@Composable
+private fun ModelRow(m: ModelSpec, chosen: Boolean, state: Dl?, onChoose: () -> Unit, onDownload: () -> Unit, onRemove: () -> Unit) {
+    val p = LocalPalette.current
+    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp).drawBehind { pixelPanel(p.bg, if (chosen) p.accent else p.surface2, darken(p.bg, 0.6f)) }.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(Modifier.fillMaxWidth().selectable(chosen, role = Role.RadioButton, onClick = onChoose).heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            PixelIcon(if (chosen) "checkbox_on" else "checkbox_off")
+            Column(Modifier.weight(1f)) {
+                Text(m.label, style = px(10, if (chosen) p.accent else p.text))
+                Text("${sizeOf(m.bytes)} · ${m.note}", style = px(9, p.dim))
+            }
+        }
+        when (state) {
+            null -> Text("Checking...", style = px(9, p.dim))
+            Dl.Missing -> BigChip("⬇ DOWNLOAD ON WI-FI", onClick = onDownload)
+            Dl.Ready -> StateLine("check", "Ready", "DELETE", onRemove)
+            Dl.WaitingWifi -> StateLine("hourglass", "Waiting for Wi-Fi", "CANCEL", onRemove)
+            Dl.WaitingNetwork -> StateLine("hourglass", "Waiting for a connection", "CANCEL", onRemove)
+            is Dl.Running -> {
+                StateLine("download", "${state.percent}%", "CANCEL", onRemove)
+                Canvas(Modifier.fillMaxWidth().height(12.dp)) {
+                    val n = 20
+                    val a = ap().toFloat()
+                    val w = Math.floor(((size.width - a * (n - 1)) / n).toDouble()).toFloat()
+                    repeat(n) { i -> drawRect(if (i * 5 < state.percent) p.good else p.surface2, Offset(i * (w + a), 0f), Size(w, size.height)) }
                 }
-            }) {
-                Text((if (m.id == chosen) "● " else "○ ") + m.label, style = px(8, if (m.id == chosen) p.accent else p.text))
-                Text("%.1f GB · %s".format(m.bytes / 1e9, m.note), style = px(6, p.dim), modifier = Modifier.padding(top = 4.dp))
-                Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    when (status) {
-                        app.bitcall.ai.ModelStatus.Missing -> PixelChip("⬇ DOWNLOAD (WI-FI)", false) { app.bitcall.ai.ModelManager.download(context, m); tick++ }
-                        is app.bitcall.ai.ModelStatus.Downloading -> Text("⬇ %d%%".format((status.fraction * 100).toInt()), style = px(8, p.good))
-                        app.bitcall.ai.ModelStatus.Ready -> {
-                            Text("✓ READY", style = px(8, p.good))
-                            Text("DELETE", style = px(7, p.bad), modifier = Modifier.clickable { app.bitcall.ai.ModelManager.delete(context, m); tick++ })
-                        }
-                    }
-                }
+            }
+            is Dl.Failed -> {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { PixelIcon("warning"); Text(state.reason, style = px(9, p.text), modifier = Modifier.weight(1f)) }
+                BigChip("🔄 TRY AGAIN", onClick = onDownload)
             }
         }
     }
 }
 
-/** What Bitcall keeps on this phone, with export and wipe buttons. Nothing is uploaded anywhere. */
-@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun StateLine(icon: String, text: String, action: String, onAction: () -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        PixelIcon(icon)
+        Text(text, style = px(10, LocalPalette.current.text), modifier = Modifier.weight(1f))
+        BigChip(action, onClick = onAction)
+    }
+}
+
+private fun sizeOf(bytes: Long) = if (bytes >= 1_000_000_000) "%.1f GB".format(bytes / 1e9) else "${bytes / 1_000_000} MB"
+
+/* --- privacy ----------------------------------------------------------------------------- */
+
+/** What Bitcall keeps on this phone, with export and wipe buttons. */
 @Composable
 private fun PrivacyPanel(onChanged: () -> Unit) {
     val p = LocalPalette.current
     val s = LocalBitSettings.current
     val context = LocalContext.current
-    val memos by app.bitcall.data.NotesStore.memos.collectAsState()
-    var confirm by remember { mutableStateOf<String?>(null) }
-    val modelBytes = remember(confirm) {
-        java.io.File(context.getExternalFilesDir(null), "models").listFiles()?.sumOf { it.length() } ?: 0L
-    }
-    Info("Everything below lives only on this phone. Bitcall has no servers and uploads nothing.")
-    Text("📝 Call notes & transcripts: ${memos.size}", style = px(9, p.text), modifier = Modifier.padding(top = 6.dp))
-    Text("● Recordings: ${memos.count { it.recordingUri != null }} (in Recordings/Bitcall)", style = px(9, p.text), modifier = Modifier.padding(top = 6.dp))
-    Text("🧠 AI models: %.1f GB".format(modelBytes / 1e9), style = px(9, p.text), modifier = Modifier.padding(top = 6.dp))
-    Text("👾 Spam list: ${s.spamNumbers.size} numbers · ⚡ Speed dials: ${s.speedDial.size}", style = px(9, p.text), modifier = Modifier.padding(top = 6.dp))
-    FlowRow(Modifier.padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        PixelChip("📤 EXPORT CONTACTS (.vcf)", false) { exportContacts(context) }
-        PixelChip("🗑 DELETE NOTES", false) { confirm = "notes" }
-        PixelChip("🗑 DELETE AI MODELS", false) { confirm = "models" }
+    val app = context.applicationContext
+    val memos by NotesStore.memos.collectAsState()
+    var confirm by rememberSaveable { mutableStateOf<String?>(null) }
+    var refresh by remember { mutableIntStateOf(0) }
+    val modelBytes by produceState<Long?>(null, refresh) { value = withContext(Dispatchers.IO) { File(app.getExternalFilesDir(null), "models").listFiles()?.sumOf { it.length() } ?: 0L } }
+
+    Info("Your notes, transcripts and recordings stay on this phone. Bitcall has no servers of its own.", "lock")
+    Info(
+        if (s.cloudOn) "Cloud boost is ON. Text for the jobs you ticked is sent to ${Cloud.provider().label} with your key. Audio is never sent."
+        else "Cloud boost is off, so nothing you say or write is sent anywhere. If you turn it on, only text for the jobs you tick is sent.",
+        "cloud",
+    )
+    Info("Call notes are left out of your phone's backup, so they won't move to a new phone.", "info")
+
+    Label("ON THIS PHONE")
+    Fact("note", "Call notes", "${memos.size}")
+    Fact("record", "Recordings", "${memos.count { it.recordingUri != null }}")
+    Fact("brain", "AI models", modelBytes?.let { if (it == 0L) "None" else sizeOf(it) } ?: "...")
+    Fact("invader", "Spam numbers", "${s.spamNumbers.size}")
+    Fact("bolt", "Speed dials", "${s.speedDial.size}")
+    Chips {
+        BigChip("📤 EXPORT CONTACTS") { exportContacts(context) }
+        BigChip("🗑 DELETE NOTES", enabled = memos.isNotEmpty()) { confirm = "notes" }
+        BigChip("🗑 DELETE AI MODELS", enabled = (modelBytes ?: 0L) > 0) { confirm = "models" }
     }
     confirm?.let { what ->
-        androidx.compose.material3.AlertDialog(
-            onDismissRequest = { confirm = null },
-            containerColor = p.surface,
-            title = { Text(if (what == "notes") "DELETE ALL CALL NOTES?" else "DELETE AI MODELS?", style = px(12, p.bad)) },
-            text = { Text(if (what == "notes") "Notes and transcripts are removed. Recording files stay in your Recordings folder." else "You can download them again any time.", style = px(9, p.text)) },
-            confirmButton = {
-                androidx.compose.material3.TextButton(onClick = {
-                    if (what == "notes") app.bitcall.data.NotesStore.clear()
-                    else java.io.File(context.getExternalFilesDir(null), "models").deleteRecursively()
-                    confirm = null; onChanged()
-                }) { Text("DELETE", style = px(10, p.bad)) }
-            },
-            dismissButton = { androidx.compose.material3.TextButton(onClick = { confirm = null }) { Text("CANCEL", style = px(10, p.dim)) } },
-        )
+        val notes = what == "notes"
+        PixelDialog(if (notes) "Delete all notes?" else "Delete AI models?", { confirm = null }, icon = "trash", confirm = "DELETE", danger = true, onConfirm = {
+            confirm = null
+            RecentJobs.io(context, then = { refresh++; onChanged() }) {
+                if (notes) { NotesStore.clear(); "Notes deleted." }
+                else { ModelCatalog.all.forEach { ModelManager.delete(app, it) }; File(app.getExternalFilesDir(null), "models").deleteRecursively(); "Models deleted." }
+            }
+        }) { Text(if (notes) "Notes and transcripts are removed for good. Recordings stay in your Recordings folder." else "You can download them again any time.", style = px(10, p.text)) }
+    }
+}
+
+@Composable
+private fun Fact(icon: String, label: String, value: String) {
+    val p = LocalPalette.current
+    Row(Modifier.fillMaxWidth().heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        PixelIcon(icon)
+        Text(label, style = px(10, p.text), modifier = Modifier.weight(1f))
+        Text(value, style = px(11, p.accent))
     }
 }
 
 /** Every contact as one .vcf file, to save to Drive or send anywhere as a backup. */
-private fun exportContacts(context: android.content.Context) {
-    runCatching {
-        val keys = context.contentResolver.query(
-            android.provider.ContactsContract.Contacts.CONTENT_URI, arrayOf(android.provider.ContactsContract.Contacts.LOOKUP_KEY), null, null, null,
-        )?.use { c -> buildList { while (c.moveToNext()) c.getString(0)?.let(::add) } }.orEmpty()
-        if (keys.isEmpty()) return
-        val uri = android.net.Uri.withAppendedPath(android.provider.ContactsContract.Contacts.CONTENT_MULTI_VCARD_URI, android.net.Uri.encode(keys.joinToString(":")))
-        context.startActivity(Intent.createChooser(
-            Intent(Intent.ACTION_SEND).setType("text/x-vcard").putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),
-            "Back up ${keys.size} contacts",
-        ))
+private fun exportContacts(context: Context) {
+    val app = context.applicationContext
+    var keys = emptyList<String>()
+    RecentJobs.io(context, then = {
+        if (keys.isNotEmpty()) safeStart(
+            context,
+            Intent.createChooser(
+                Intent(Intent.ACTION_SEND).setType("text/x-vcard")
+                    .putExtra(Intent.EXTRA_STREAM, Uri.withAppendedPath(ContactsContract.Contacts.CONTENT_MULTI_VCARD_URI, Uri.encode(keys.joinToString(":"))))
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),
+                "Back up ${keys.size} contacts",
+            ),
+        )
+    }) {
+        keys = app.contentResolver.query(ContactsContract.Contacts.CONTENT_URI, arrayOf(ContactsContract.Contacts.LOOKUP_KEY), null, null, null)
+            ?.use { c -> buildList { while (c.moveToNext()) c.getString(0)?.let(::add) } }.orEmpty()
+        if (keys.isEmpty()) "No contacts to export." else null
     }
 }
+
+/* --- cloud boost ------------------------------------------------------------------------- */
 
 /**
  * Cloud boost: your own free Groq/OpenRouter key for bigger-model answers on the text jobs you
  * pick. Includes a step-by-step "get a free key" guide.
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CloudBoostPanel() {
     val p = LocalPalette.current
     val s = LocalBitSettings.current
     val context = LocalContext.current
-    val scope = androidx.compose.runtime.rememberCoroutineScope()
-    val provider = app.bitcall.ai.Cloud.provider()
+    val app = context.applicationContext
+    val scope = rememberCoroutineScope()
+    val provider = Cloud.provider()
+    val jobs by RecentJobs.states.collectAsState()
+    // Not saveable on purpose: a half-pasted key shouldn't be written to disk with the screen state.
     var keyText by remember { mutableStateOf("") }
-    var saved by remember { mutableStateOf(app.bitcall.ai.KeyVault.masked(context)) }
+    var refresh by remember { mutableIntStateOf(0) }
+    val saved by produceState<String?>(null, refresh) { value = withContext(Dispatchers.IO) { KeyVault.masked(app) } }
     var models by remember(provider) { mutableStateOf<List<String>?>(null) }
-    var test by remember { mutableStateOf<String?>(null) }
+    var loading by remember(provider) { mutableStateOf(false) }
+    var test by rememberSaveable { mutableStateOf<String?>(null) }
 
     Toggle("Cloud boost", "Use a bigger online model for the jobs you tick below", s.cloudOn) { b, v -> b.copy(cloudOn = v) }
-    Info("Off by default. Audio and transcription never leave your phone. Only the text for the jobs you tick is sent, using YOUR key. If you're offline or out of free requests, Bitcall quietly uses the on-device AI instead.")
+    if (s.cloudOn && saved == null) Info("Add your key below and it starts working.", "key")
+    Info("Audio never leaves your phone. Only the text for the jobs you tick is sent, with your own key. With no connection, Bitcall uses the AI on your phone instead.", "cloud")
 
-    Text("PROVIDER", style = px(8, p.accent), modifier = Modifier.padding(top = 10.dp))
-    Row(Modifier.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        app.bitcall.ai.Cloud.Provider.entries.forEach { pr ->
-            PixelChip(pr.label, pr == provider) {
-                if (pr != provider) {
-                    Settings.update { it.copy(cloudProvider = pr.id, cloudModel = "") }
-                    models = null
-                }
-            }
+    Label("PROVIDER")
+    Chips {
+        Cloud.Provider.entries.forEach { pr ->
+            BigChip(pr.label, pr == provider) { if (pr != provider) Settings.update { it.copy(cloudProvider = pr.id, cloudModel = "") } }
         }
     }
 
-    // Step-by-step guide for getting a free key.
-    Card(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
-        Text("🔑 GET A FREE ${provider.label.uppercase()} KEY", style = px(9, p.accent))
-        val steps = when (provider) {
-            app.bitcall.ai.Cloud.Provider.GROQ -> listOf(
-                "Tap OPEN KEYS PAGE below (console.groq.com).",
-                "Sign in with Google: it's free, no card needed.",
-                "Tap \"Create API Key\", name it Bitcall, and copy it (starts with gsk_).",
-                "Come back here, paste it below and tap SAVE KEY.",
-            )
-            app.bitcall.ai.Cloud.Provider.OPENROUTER -> listOf(
-                "Tap OPEN KEYS PAGE below (openrouter.ai).",
-                "Sign in with Google: free models need no card.",
-                "Tap \"Create Key\", name it Bitcall, and copy it (starts with sk-or-).",
-                "Paste it below, tap SAVE KEY, then PICK MODEL for a :free model.",
-            )
-        }
-        steps.forEachIndexed { i, step -> Text("${i + 1}. $step", style = px(8, p.text), modifier = Modifier.padding(top = 6.dp)) }
-        Text(
-            if (provider == app.bitcall.ai.Cloud.Provider.GROQ) "Free tier: very fast, roughly 1,000 requests a day per model."
-            else "Free models: about 50 requests a day (1,000 after a one-time \$10 credit top-up).",
-            style = px(7, p.dim), modifier = Modifier.padding(top = 8.dp),
+    Label("GET A FREE ${provider.label.uppercase()} KEY")
+    val steps = when (provider) {
+        Cloud.Provider.GROQ -> listOf(
+            "Tap OPEN KEYS PAGE.",
+            "Sign in with Google. It's free, no card needed.",
+            "Tap \"Create API Key\", name it Bitcall and copy it. It starts with gsk_.",
+            "Come back, tap PASTE, then SAVE KEY.",
         )
-        Row(Modifier.padding(top = 10.dp)) {
-            PixelChip("🌐 OPEN KEYS PAGE", true) {
-                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(provider.keyPage)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
-            }
+        Cloud.Provider.OPENROUTER -> listOf(
+            "Tap OPEN KEYS PAGE.",
+            "Sign in with Google. Free models need no card.",
+            "Tap \"Create Key\", name it Bitcall and copy it. It starts with sk-or-.",
+            "Come back, tap PASTE, then SAVE KEY.",
+        )
+    }
+    steps.forEachIndexed { i, step ->
+        Row(Modifier.padding(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("${i + 1}", style = px(11, p.accent)); Text(step, style = px(10, p.text), modifier = Modifier.weight(1f))
         }
     }
+    Info(if (provider == Cloud.Provider.GROQ) "Free: very fast, roughly 1,000 requests a day." else "Free models: about 50 requests a day.")
+    Chips { BigChip("🌐 OPEN KEYS PAGE", true) { safeStart(context, Intent(Intent.ACTION_VIEW, Uri.parse(provider.keyPage))) } }
 
-    Text("API KEY", style = px(8, p.accent), modifier = Modifier.padding(top = 6.dp))
-    if (saved != null) Row(Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text("✓ Saved: $saved", style = px(9, p.good), modifier = Modifier.weight(1f))
-        Text("REMOVE", style = px(8, p.bad), modifier = Modifier.clickable { app.bitcall.ai.KeyVault.set(context, null); saved = null }.padding(8.dp))
-    }
-    OutlinedTextField(
-        keyText, { keyText = it }, Modifier.fillMaxWidth(), singleLine = true, textStyle = px(9, p.text),
-        placeholder = { Text(if (saved == null) "Paste your key here" else "Paste a new key to replace it", style = px(8, p.dim)) },
-        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+    Label("YOUR KEY")
+    saved?.let { k -> RemovableRow("check", "Saved: $k", "Remove key") { RecentJobs.io(context, then = { refresh++ }) { KeyVault.set(app, null); "Key removed." } } }
+    PixelTextField(
+        keyText, { keyText = it }, Modifier.fillMaxWidth(), icon = "key", placeholder = if (saved == null) "Paste your key here" else "Paste a new key", onClear = { keyText = "" },
+        visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
     )
-    Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        PixelChip("💾 SAVE KEY", keyText.isNotBlank()) {
-            if (keyText.isNotBlank()) {
-                app.bitcall.ai.KeyVault.set(context, keyText)
-                keyText = ""
-                saved = app.bitcall.ai.KeyVault.masked(context)
-                Settings.update { it.copy(cloudOn = true) }
+    Chips {
+        BigChip("📋 PASTE") {
+            val clip = context.getSystemService(ClipboardManager::class.java)?.primaryClip
+            val text = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()?.trim()
+            if (text.isNullOrEmpty()) toast(context, "Nothing copied yet.") else keyText = text
+        }
+        BigChip("💾 SAVE KEY", keyText.isNotBlank(), enabled = keyText.isNotBlank()) {
+            val k = keyText
+            RecentJobs.io(context, then = { refresh++ }) {
+                KeyVault.set(app, k)
+                if (KeyVault.get(app) == null) "Couldn't save the key."
+                else { withContext(Dispatchers.Main) { keyText = ""; Settings.update { it.copy(cloudOn = true) } }; "Key saved." }
             }
         }
-        PixelChip("📋 PASTE", false) {
-            val clip = context.getSystemService(android.content.ClipboardManager::class.java)
-            clip?.primaryClip?.getItemAt(0)?.text?.toString()?.let { keyText = it.trim() }
+    }
+    Info("Your key is locked with your phone's own security and only ever sent to ${provider.label}.", "lock")
+
+    Label("MODEL")
+    Text(s.cloudModel.ifBlank { provider.defaultModel + " (normal)" }, style = px(10, p.text))
+    Chips {
+        BigChip(if (loading) "⏳ LOADING" else "🔄 PICK MODEL", enabled = !loading) {
+            loading = true
+            scope.launch { try { models = Cloud.models(app, provider) } finally { loading = false } }
         }
     }
-    Info("Your key is encrypted with a key that never leaves your phone's secure chip, and it's only ever sent to ${provider.label}.")
-
-    Text("MODEL", style = px(8, p.accent), modifier = Modifier.padding(top = 10.dp))
-    Text(s.cloudModel.ifBlank { provider.defaultModel + " (default)" }, style = px(9, p.text), modifier = Modifier.padding(vertical = 6.dp))
-    Row { PixelChip("🔄 PICK MODEL", false) { scope.launch { models = app.bitcall.ai.Cloud.models(context, provider) } } }
     models?.let { list ->
-        if (list.isEmpty()) Info(if (provider == app.bitcall.ai.Cloud.Provider.GROQ) "Save your key first, then pick a model." else "Couldn't load the list. Check your connection.")
-        FlowRow(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            list.take(30).forEach { id -> PixelChip(id, id == s.cloudModel) { Settings.update { it.copy(cloudModel = id) }; models = null } }
-        }
+        if (list.isEmpty()) Info(if (provider == Cloud.Provider.GROQ && saved == null) "Save your key first, then pick a model." else "Couldn't load the list. Check your connection.", "warning")
+        Chips { list.take(30).forEach { id -> BigChip(id, id == s.cloudModel) { Settings.update { it.copy(cloudModel = id) }; models = null } } }
     }
 
-    Text("USE THE CLOUD FOR", style = px(8, p.accent), modifier = Modifier.padding(top = 12.dp))
-    app.bitcall.ai.Cloud.Job.entries.forEach { job ->
-        Toggle(job.label, job.detail, job.id in s.cloudJobs) { b, v ->
-            b.copy(cloudJobs = if (v) b.cloudJobs + job.id else b.cloudJobs - job.id)
-        }
+    Label("USE THE CLOUD FOR")
+    Cloud.Job.entries.forEach { job ->
+        Toggle(job.label, job.detail, job.id in s.cloudJobs) { b, v -> b.copy(cloudJobs = if (v) b.cloudJobs + job.id else b.cloudJobs - job.id) }
     }
 
-    Row(Modifier.padding(top = 10.dp)) {
-        PixelChip("▶ TEST CLOUD", false) {
-            test = "Asking ${provider.label}…"
-            scope.launch { test = app.bitcall.ai.BitAi.cloudTest(context) }
+    Label("TRY IT")
+    Chips {
+        BigChip("▶ TEST CLOUD", enabled = jobs["cloudtest"]?.busy == null) {
+            test = null
+            RecentJobs.run("cloudtest", "Asking ${provider.label}...") { test = BitAi.cloudTest(app); null }
         }
     }
-    test?.let { Text(it, style = px(8, if (it.startsWith("✓")) p.good else p.text), modifier = Modifier.padding(top = 8.dp)) }
-    app.bitcall.ai.Cloud.lastError?.let { Text("Last problem: $it", style = px(7, p.bad), modifier = Modifier.padding(top = 6.dp)) }
+    JobLine(jobs["cloudtest"])
+    test?.let { IconText(it.replace('✗', '✕'), px(9, p.text)) }
+    if (test == null) Cloud.lastError?.let { Info("Last problem: $it", "warning") }
 }
