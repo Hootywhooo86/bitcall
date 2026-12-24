@@ -77,7 +77,7 @@ fun DialerScreen(
     Column(Modifier.fillMaxSize().padding(horizontal = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         // Empty keypad: Bit the mascot hangs out and reacts to your missed calls.
         if (digits.isEmpty()) Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.BottomCenter) {
-            Mascot(missedNew, onOpenRecents)
+            BitSprite(if (missedNew > 0) "wave" else "idle")
         } else LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.Bottom) {
             items(matches, key = { it.id }) { c ->
                 Row(

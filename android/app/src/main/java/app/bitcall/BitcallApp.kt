@@ -11,5 +11,6 @@ class BitcallApp : Application() {
         Settings.init(this)
         NotesStore.init(this)
         CallNotifications.createChannels(this)
+        app.bitcall.ui.Sprites.init(this)
     }
 }

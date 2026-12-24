@@ -24,30 +24,13 @@ object SpriteBitmaps {
         return creature(c.name, px)
     }
 
+    /** The contact's Bit cousin on a plain tile. */
     fun creature(name: String, px: Int = 144): Bitmap {
-        val palette = paletteOf(Settings.now.palette)
-        val seed = name.hashCode()
-        val base = Settings.now.contactColors[name]?.toInt() ?: palette.keys[Math.floorMod(seed, palette.keys.size)].toArgb()
-        val g = creature(seed)
-        val n = CS + 2
-        val small = Bitmap.createBitmap(n, n, Bitmap.Config.ARGB_8888)
-        small.eraseColor(palette.surface.toArgb())
-        fun on(x: Int, y: Int) = (g.getOrNull(y)?.getOrNull(x) ?: 0) != 0
-        fun shade(c: Int, f: Float) = android.graphics.Color.rgb(
-            ((c shr 16 and 255) * f).toInt().coerceIn(0, 255), ((c shr 8 and 255) * f).toInt().coerceIn(0, 255), ((c and 255) * f).toInt().coerceIn(0, 255),
-        )
-        for (y in -1..CS) for (x in -1..CS) {
-            val v = g.getOrNull(y)?.getOrNull(x) ?: 0
-            val col = when {
-                v == EYE || v == PUPIL -> if (v == PUPIL) 0xFF101018.toInt() else 0xFFFFFFFF.toInt()
-                v == BODY && !on(x, y - 1) -> shade(base, 1.35f)
-                v == BODY && !on(x, y + 1) -> shade(base, 0.7f)
-                v == BODY -> base
-                on(x - 1, y) || on(x + 1, y) || on(x, y - 1) || on(x, y + 1) -> shade(base, 0.3f)
-                else -> continue
-            }
-            small.setPixel(x + 1, y + 1, col)
-        }
-        return Bitmap.createScaledBitmap(small, px, px, false) // nearest-neighbour keeps it crisp
+        val (body, phone) = Sprites.cousin(name, Settings.now.contactColors[name]?.let { androidx.compose.ui.graphics.Color(it) })
+        val face = Sprites.bitBitmap("bit_idle_0", body, phone)
+        val out = Bitmap.createBitmap(36, 36, Bitmap.Config.ARGB_8888)
+        out.eraseColor(paletteOf(Settings.now.palette).surface.toArgb())
+        android.graphics.Canvas(out).drawBitmap(face, 2f, 0f, null)
+        return Bitmap.createScaledBitmap(out, px, px, false) // nearest-neighbour keeps it crisp
     }
 }

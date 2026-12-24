@@ -12,12 +12,10 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
@@ -49,17 +47,17 @@ data class Palette(
 private fun c(hex: Long) = Color(0xFF000000 or hex)
 
 val PALETTES = listOf(
-    Palette("PIXEL_NIGHT", "Pixel Night", true, c(0x0d0d1a), c(0x1a1a2e), c(0x2b2b45), c(0xf5f5f5), c(0x9e9e9e), c(0xb388ff), c(0x4a148c), c(0x00e676), c(0xff5252),
-        listOf(c(0xff5252), c(0xff9f1c), c(0xffd60a), c(0x00e676), c(0x00e5ff), c(0x448aff), c(0xb388ff), c(0xff4081), c(0x69f0ae), c(0xffab40), c(0x40c4ff), c(0xea80fc))),
+    Palette("PIXEL_NIGHT", "Signal Hill", true, c(0x0f0d20), c(0x1f1a40), c(0x2f285c), c(0xfbf6ff), c(0xb9b2dc), c(0xbc93ff), c(0x5327a6), c(0x23b85f), c(0xe0384f),
+        listOf(c(0xe0384f), c(0xf07a2e), c(0xf0b322), c(0x23b85f), c(0x1fb5a8), c(0x27a6de), c(0x4f7cf0), c(0x8a55e6), c(0xb84fe0), c(0xe3498f), c(0xff8d6b), c(0x8bc53f))),
     Palette("ARCADE", "Arcade Neon", true, c(0x000000), c(0x10101a), c(0x1c1c2c), c(0xffffff), c(0x8888aa), c(0xff2bd6), c(0x6a005a), c(0x39ff14), c(0xff073a),
         listOf(c(0xff073a), c(0xff6ec7), c(0xfff01f), c(0x39ff14), c(0x04d9ff), c(0xbc13fe), c(0xff9933), c(0x00ffcc), c(0xff2bd6), c(0x7df9ff), c(0xccff00), c(0xff3131))),
     Palette("CRT_GREEN", "CRT Phosphor", true, c(0x020a02), c(0x061806), c(0x0c2a0c), c(0x9cff9c), c(0x4c9a4c), c(0x33ff33), c(0x0a5a0a), c(0x33ff33), c(0xffb000),
         listOf(c(0x33ff33), c(0x2ee62e), c(0x29cc29), c(0x66ff66), c(0x24b324), c(0x80ff80), c(0x33ff99), c(0x99ff33), c(0x1f991f), c(0xb3ffb3), c(0x33ffcc), c(0x00cc66))),
-    Palette("GAMEBOY", "Game Boy", false, c(0x9bbc0f), c(0x8bac0f), c(0x7a9a0d), c(0x0f380f), c(0x306230), c(0x306230), c(0x0f380f), c(0x306230), c(0x8b1e1e),
+    Palette("GAMEBOY", "Game Boy", false, c(0x9bbc0f), c(0x8bac0f), c(0x7a9a0d), c(0x0f380f), c(0x1f4a1f), c(0x306230), c(0x0f380f), c(0x306230), c(0x8b1e1e),
         listOf(c(0x306230), c(0x0f380f), c(0x306230), c(0x0f380f), c(0x306230), c(0x0f380f), c(0x306230), c(0x0f380f), c(0x306230), c(0x0f380f), c(0x306230), c(0x0f380f))),
     Palette("SUNSET", "Sunset Drive", true, c(0x1a0b1e), c(0x2a1030), c(0x3d1844), c(0xffeedd), c(0xb08aa0), c(0xff7a59), c(0x7a1f3d), c(0x2de2e6), c(0xff3864),
         listOf(c(0xff3864), c(0xff6c11), c(0xf9c80e), c(0xff4365), c(0xfd1d53), c(0xf6019d), c(0xd40078), c(0x9700cc), c(0x2de2e6), c(0x261447), c(0xff7a59), c(0x541388))),
-    Palette("CANDY", "Candy (light)", false, c(0xfff4f8), c(0xffffff), c(0xffe1ee), c(0x2b1b33), c(0x8a7090), c(0xff4fa3), c(0xb0005e), c(0x00b26f), c(0xe53935),
+    Palette("CANDY", "Candy (light)", false, c(0xfff4f8), c(0xffffff), c(0xffe1ee), c(0x2b1b33), c(0x6e5474), c(0xff4fa3), c(0xb0005e), c(0x00b26f), c(0xe53935),
         listOf(c(0xff8fab), c(0xffb86b), c(0xffe066), c(0x8be28b), c(0x7bdff2), c(0x8fa8ff), c(0xc49bff), c(0xff9ee5), c(0x6ee7b7), c(0xfcd34d), c(0x93c5fd), c(0xf0abfc))),
 )
 
@@ -72,7 +70,7 @@ val SWATCHES = listOf(
 fun paletteOf(id: String) = PALETTES.firstOrNull { it.id == id } ?: PALETTES[0]
 
 val LocalPalette = staticCompositionLocalOf { PALETTES[0] }
-val LocalBitSettings = staticCompositionLocalOf { BitSettings() }
+val LocalBitSettings = androidx.compose.runtime.compositionLocalOf { BitSettings() }
 
 fun Palette.key(index: Int, s: BitSettings): Color = s.keyColors[index]?.let { Color(it) } ?: keys[index % keys.size]
 
@@ -87,17 +85,37 @@ fun onColor(bg: Color): Color =
 /** 1.25 when Large text is on (Settings → Accessibility). */
 var textScale = 1f
 
-fun px(size: Int, color: Color = Color.Unspecified, glow: Color? = null) = TextStyle(
-    fontFamily = PixelFont, fontSize = (size * 1.7 * textScale).sp, lineHeight = (size * 1.7 * 1.2 * textScale).sp, color = color,
-    // Hard 1-pixel drop shadow like sprite text; glow adds a soft halo on top.
-    shadow = glow?.let { Shadow(it, Offset.Zero, 14f) } ?: Shadow(Color.Black.copy(alpha = 0.35f), Offset(2f, 2f), 0f),
-)
+/** Set by [BitTheme] so [px] can land every font pixel on whole screen pixels. */
+internal var textDensity = 2.625f
+internal var textFontScale = 1f
+
+/** Screen pixels per font pixel for a size: always whole, so letters are never blurry. */
+internal fun fontPixels(size: Int): Int {
+    val want = size * 1.7f * textScale * textDensity * textFontScale / FONT_PX_PER_EM
+    return Math.ceil((want - 0.25f).toDouble()).toInt().coerceAtLeast(1)
+}
+
+/** Jersey 10 is drawn on a grid of 18.67 pixels per em. */
+private const val FONT_PX_PER_EM = 1400f / 75f
+
+fun px(size: Int, color: Color = Color.Unspecified, glow: Color? = null): TextStyle {
+    val n = fontPixels(size)
+    val sp = n * FONT_PX_PER_EM / (textDensity * textFontScale)
+    return TextStyle(
+        fontFamily = PixelFont, fontSize = sp.sp, lineHeight = (sp * 1.15f).sp, color = color,
+        // One hard font-pixel of shadow. "Glow" is a coloured shadow, never a blur.
+        shadow = glow?.let { Shadow(rampOf(it).outline, Offset(n.toFloat(), n.toFloat()), 0f) } ?: Shadow(Color.Black.copy(alpha = 0.35f), Offset(n.toFloat(), n.toFloat()), 0f),
+    )
+}
 
 @Composable
 fun BitTheme(content: @Composable () -> Unit) {
     val s by Settings.state.collectAsStateWithLifecycle()
     val p = paletteOf(s.palette)
     textScale = if (s.largeText) 1.25f else 1f
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    textDensity = density.density
+    textFontScale = density.fontScale
     val scheme = if (p.dark) darkColorScheme(
         primary = p.accent, onPrimary = onColor(p.accent), background = p.bg, onBackground = p.text,
         surface = p.surface, onSurface = p.text, surfaceVariant = p.surface2, onSurfaceVariant = p.dim,
@@ -117,27 +135,19 @@ fun BitTheme(content: @Composable () -> Unit) {
     )
     CompositionLocalProvider(LocalPalette provides p, LocalBitSettings provides s) {
         MaterialTheme(colorScheme = scheme, typography = pixel) {
-            Box(Modifier.fillMaxSize().background(p.bg).crt(s.crt && p.dark, p.accent)) {
+            Box(Modifier.fillMaxSize().background(p.bg)) {
                 PixelBackdrop(p, stars = s.crt)
                 content()
+                if (s.crt && p.dark) Scanlines()
             }
         }
     }
 }
 
-/** Scanlines + soft phosphor vignette drawn over everything when the CRT theme is on. */
-fun Modifier.crt(on: Boolean, glow: Color): Modifier = if (!on) this else drawWithContent {
-    drawContent()
-    val line = Color.Black.copy(alpha = 0.16f)
-    var y = 0f
-    while (y < size.height) {
-        drawRect(line, Offset(0f, y), Size(size.width, 2f))
-        y += 5f
+/** CRT scanlines: one cached tile on its own layer, so nothing underneath is ever redrawn for it. */
+@Composable
+private fun Scanlines() {
+    androidx.compose.foundation.Canvas(Modifier.fillMaxSize().graphicsLayer {}) {
+        drawRect(scanlineBrush(ap()))
     }
-    drawRect(
-        Brush.radialGradient(
-            listOf(glow.copy(alpha = 0.05f), Color.Transparent, Color.Black.copy(alpha = 0.35f)),
-            center = center, radius = size.maxDimension * 0.75f,
-        ),
-    )
 }
