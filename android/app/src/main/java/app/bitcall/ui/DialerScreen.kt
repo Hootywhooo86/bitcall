@@ -321,8 +321,7 @@ object VoiceDial {
             val q = app.bitcall.ai.RuleParser.parse(if (clean.startsWith("call") || clean.startsWith("dial")) clean else "call $clean", contacts)
             q.name?.let { n -> contacts.firstOrNull { it.name.equals(n, true) } ?: contacts.firstOrNull { it.name.contains(n, true) } }?.primary
         } ?: return "Didn't catch a name: \"$said\""
-        app.bitcall.telecom.CallManager.speakerOnConnect = speaker
-        Phone.call(context, number)
+        Phone.call(context, number, speaker)
         return "Calling…" + if (speaker) " on speaker" else ""
     }
 }

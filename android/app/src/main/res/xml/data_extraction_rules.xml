@@ -15,14 +15,9 @@
         <exclude domain="sharedpref" path="vault.xml" />
         <exclude domain="external" path="models" />
     </cloud-backup>
+    <!-- Phone to phone, directly: notes and game progress come along to your new phone. -->
     <device-transfer>
-        <exclude domain="file" path="call_memos.json" />
-        <exclude domain="file" path="call_memos.json.new" />
-        <exclude domain="file" path="call_memos.json.bak" />
         <exclude domain="file" path="corrupt" />
-        <exclude domain="file" path="game.json" />
-        <exclude domain="file" path="game.json.new" />
-        <exclude domain="file" path="game.json.bak" />
         <exclude domain="sharedpref" path="bitcall.calltrace.xml" />
         <exclude domain="sharedpref" path="bitcall.emergency.xml" />
         <exclude domain="sharedpref" path="vault.xml" />
