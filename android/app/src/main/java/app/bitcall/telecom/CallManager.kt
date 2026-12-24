@@ -45,6 +45,8 @@ data class CallUi(
     val isConference: Boolean = false,
     val canMerge: Boolean = false,
     val canSwap: Boolean = false,
+    /** Some carriers and calls can't be put on hold. */
+    val canHold: Boolean = true,
     /** Dual SIM with no default: the lines Android wants us to choose between. */
     val accounts: List<android.telecom.PhoneAccountHandle> = emptyList(),
     /** Text Android gives for why the call ended ("Busy", "Number not in service"…), if unusual. */
@@ -303,6 +305,7 @@ object CallManager {
             isConference = conference,
             canMerge = others.isNotEmpty() && (c.details.can(Call.Details.CAPABILITY_MERGE_CONFERENCE) || c.conferenceableCalls.isNotEmpty()),
             canSwap = others.any { it.state == Call.STATE_HOLDING } || c.details.can(Call.Details.CAPABILITY_SWAP_CONFERENCE),
+            canHold = c.state == Call.STATE_HOLDING || c.details.can(Call.Details.CAPABILITY_HOLD),
             accounts = accounts, endReason = reason,
         )
     }

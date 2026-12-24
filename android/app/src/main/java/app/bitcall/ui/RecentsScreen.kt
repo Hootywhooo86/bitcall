@@ -256,9 +256,7 @@ private class RecentsIndex(
 private fun buildIndex(calls: List<CallEntry>, contacts: List<Contact>, memos: List<CallMemo>, spam: Set<String>): RecentsIndex {
     val people = HashMap<String, Contact>()
     for (c in contacts) for (n in c.numbers) Phone.key(n).let { if (it.isNotEmpty()) people.putIfAbsent(it, c) }
-    val byKey = calls.groupBy { Phone.key(it.number) }
-    // Each number is only scored against its own calls, so this stays linear.
-    val scores = calls.map { it.number }.distinct().associateWith { n -> Phone.key(n).let { k -> BitAi.spamScore(n, k in people, byKey[k].orEmpty()) } }
+    val scores = BitAi.spamScores(calls, contacts)
     val memosByKey = memos.groupBy { Phone.key(it.number) }
     val matched = HashMap<Long, CallMemo>()
     for (e in calls) memosByKey[Phone.key(e.number)]?.filter { abs(it.start - e.date) < 60_000 }?.maxByOrNull { it.start }?.let { matched[e.id] = it }

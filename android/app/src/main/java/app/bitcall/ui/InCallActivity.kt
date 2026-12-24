@@ -23,7 +23,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -301,7 +305,7 @@ internal fun InCallScreen(ui: CallUi, calls: List<CallUi>, onEarMode: (Boolean) 
     val content: @Composable (tight: Boolean) -> Unit = { tight ->
         when {
             pickSim -> SimPicker(ui.accounts)
-            panel == Panel.KEYPAD -> InCallKeypad(typed, tight, onBack = { picked = Panel.NONE }) { typed += it; CallManager.dtmf(it) }
+            panel == Panel.KEYPAD -> InCallKeypad(typed, tight, onBack = { picked = Panel.NONE }) { typed += it }
             panel == Panel.NOTES -> session?.let { key(it.id) { NotesPanel(it) } }
             panel == Panel.CUE -> CuePanel(ui.number, locked)
             panel == Panel.AUDIO -> AudioPanel(audio, s.neverAutoAudio) { picked = Panel.NONE }
@@ -323,7 +327,7 @@ internal fun InCallScreen(ui: CallUi, calls: List<CallUi>, onEarMode: (Boolean) 
         DeckButton("KEYPAD", "keypad", p.accent.takeIf { panel == Panel.KEYPAD }) { toggle(Panel.KEYPAD) },
         // One button always opens the audio picker: phone, speaker, headphones, each Bluetooth device.
         DeckButton("AUDIO", audio.current?.let(::routeIcon) ?: "speaker", p.keys[5].takeIf { panel == Panel.AUDIO || audio.speaker || audio.onHeadset }) { toggle(Panel.AUDIO) },
-        DeckButton(if (onHold) "RESUME" else "HOLD", if (onHold) "play" else "pause", p.keys[2].takeIf { onHold }, enabled = !dialing) { CallManager.toggleHold() },
+        DeckButton(if (onHold) "RESUME" else "HOLD", if (onHold) "play" else "pause", p.keys[2].takeIf { onHold }, enabled = !dialing && ui.canHold) { CallManager.toggleHold() },
         when {
             ui.canMerge -> DeckButton("MERGE", "merge") { CallManager.merge() }
             held != null -> DeckButton("SWAP", "swap") { CallManager.swap() }
@@ -602,7 +606,7 @@ private fun CallerHint(number: String, locked: Boolean) {
     if (locked || !LocalBitSettings.current.magicCue) return
     val context = LocalContext.current
     val hint by produceState<String?>(null, number) {
-        value = withContext(Dispatchers.IO) { runCatching { MagicCue.cues(context, number) }.getOrDefault(emptyList()) }
+        value = runCatching { MagicCue.cuesIfAllowed(context, number) }.getOrDefault(emptyList())
             .firstOrNull { !it.startsWith("No cues") && !it.startsWith("✉") }
     }
     hint?.let { SpeechBubble(splitIcon(it).second, Modifier.padding(top = 6.dp).widthIn(max = 320.dp)) }
@@ -785,6 +789,7 @@ private fun CloseRow(panel: Panel, onClose: () -> Unit) {
 private fun InCallKeypad(typed: String, tight: Boolean, onBack: () -> Unit, onKey: (Char) -> Unit) {
     val p = LocalPalette.current
     val s = LocalBitSettings.current
+    val press by rememberUpdatedState(onKey)
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         // In a tight space the way back shares the line with the number, so all four rows fit.
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -798,7 +803,22 @@ private fun InCallKeypad(typed: String, tight: Boolean, onBack: () -> Unit, onKe
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 keys.forEachIndexed { col, (d, sub) ->
                     val color = p.key(row * 3 + col, s)
-                    PixelButton(color, Modifier.weight(1f).height(if (tight) 48.dp else 60.dp), onClick = { onKey(d.single()) }) {
+                    val ch = d.single()
+                    val touched = remember { booleanArrayOf(false) }
+                    // The tone lasts as long as the finger does. A screen reader's click has no finger: one short tone.
+                    val hold = Modifier.pointerInput(ch) {
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false)
+                            touched[0] = true
+                            CallManager.playTone(ch)
+                            press(ch)
+                            try { do { val e = awaitPointerEvent() } while (e.changes.any { it.pressed }) } finally {
+                                CallManager.stopTone()
+                                touched[0] = false
+                            }
+                        }
+                    }
+                    PixelButton(color, Modifier.weight(1f).height(if (tight) 48.dp else 60.dp).then(hold), onClick = { if (!touched[0]) { CallManager.dtmf(ch); press(ch) } }) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Text(d, style = px(17, onColor(color)))
                             if (sub.length > 2 && !tight) Text(sub, style = px(7, onColor(color)))
@@ -841,7 +861,7 @@ private fun CuePanel(number: String, locked: Boolean) {
             return@Card
         }
         val cues by produceState<List<String>?>(null, number) {
-            value = withContext(Dispatchers.IO) { runCatching { MagicCue.cues(context, number) }.getOrDefault(listOf("Couldn't look that up just now.")) }
+            value = runCatching { MagicCue.cuesIfAllowed(context, number) }.getOrDefault(listOf("Couldn't look that up just now."))
         }
         (cues ?: listOf("Thinking…")).forEach { IconText(it, px(10, p.text), Modifier.padding(top = 8.dp)) }
     }

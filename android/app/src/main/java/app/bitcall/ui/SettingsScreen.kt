@@ -386,10 +386,6 @@ private fun BlockedPanel(onChanged: () -> Unit) {
 
 /* --- sounds ------------------------------------------------------------------------------ */
 
-// TODO(integrate): use s.defaultTune, and it.copy(defaultTune = i), once the setting exists; until then tune 0 always plays.
-private fun defaultTuneOf(@Suppress("UNUSED_PARAMETER") s: BitSettings): Int = 0
-private fun setDefaultTune(@Suppress("UNUSED_PARAMETER") i: Int) {}
-
 @Composable
 private fun SoundsPanel() {
     val s = LocalBitSettings.current
@@ -403,12 +399,12 @@ private fun SoundsPanel() {
     if (s.chipRingtone) {
         Label("RINGTONE")
         Chips {
-            ChipSound.TUNES.forEachIndexed { i, (label, _) -> BigChip("♪ $label", i == defaultTuneOf(s)) { setDefaultTune(i); chip(i) } }
+            ChipSound.TUNES.forEachIndexed { i, (label, _) -> BigChip("♪ $label", i == s.defaultTune) { Settings.update { it.copy(defaultTune = i) }; chip(i) } }
         }
     }
     Chips {
         BigChip("▶ PREVIEW", color = LocalPalette.current.good) {
-            if (s.chipRingtone) chip(defaultTuneOf(s))
+            if (s.chipRingtone) chip(s.defaultTune)
             else scope.launch {
                 phoneTone?.stop()
                 val tone = withContext(Dispatchers.IO) {
@@ -618,7 +614,8 @@ private fun AiSettings() {
         "FAST" -> "Only the small model: decline texts and voicemail. Easy on the battery."
         else -> "The small model during calls, the big one afterwards for summaries, notes and questions."
     })
-    if (!BitAi.nativeReady) Info("The AI engine isn't in this version of Bitcall.", "warning")
+    val engine by produceState(true) { value = BitAi.isNativeReady() }
+    if (!engine) Info("The AI engine isn't in this version of Bitcall.", "warning")
     if (s.aiMode == "OFF") return
 
     var kick by remember { mutableIntStateOf(0) }
@@ -798,7 +795,7 @@ private fun CloudBoostPanel() {
     // Not saveable on purpose: a half-pasted key shouldn't be written to disk with the screen state.
     var keyText by remember { mutableStateOf("") }
     var refresh by remember { mutableIntStateOf(0) }
-    val saved by produceState<String?>(null, refresh) { value = withContext(Dispatchers.IO) { KeyVault.masked(app) } }
+    val saved by produceState<String?>(null, refresh) { value = KeyVault.loadMasked(app) }
     var models by remember(provider) { mutableStateOf<List<String>?>(null) }
     var loading by remember(provider) { mutableStateOf(false) }
     var test by rememberSaveable { mutableStateOf<String?>(null) }

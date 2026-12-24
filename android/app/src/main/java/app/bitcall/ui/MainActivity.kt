@@ -74,7 +74,6 @@ class MainActivity : ComponentActivity() {
     companion object {
         const val EXTRA_TAB = "tab"
         const val EXTRA_NUMBER = "number"
-        const val ACTION_CALL_NUMBER = "app.bitcall.CALL_NUMBER"
     }
 
     /** Tab requested by a notification or shortcut ("RECENTS", "CONTACTS"…). */

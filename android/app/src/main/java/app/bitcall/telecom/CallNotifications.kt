@@ -137,7 +137,7 @@ object CallNotifications {
 
     private fun incoming(context: Context, ui: CallUi, channel: String, callStyle: Boolean): Notification {
         val b = base(context, ui, channel)
-            .setContentText(if (ui.enemy) "Possible spam caller" else "Incoming call")
+            .setContentText(if (ui.enemy) "Likely spam" else "Incoming call")
             .setOnlyAlertOnce(true) // later updates (a photo, a name) don't pop up again
             .setFullScreenIntent(openCallScreen(context), true)
         val decline = action(context, CallActionReceiver.DECLINE, 1)
