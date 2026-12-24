@@ -721,7 +721,7 @@ private fun PrivacyPanel(onChanged: () -> Unit) {
         else "Cloud boost is off, so nothing you say or write is sent anywhere. If you turn it on, only text for the jobs you tick is sent.",
         "cloud",
     )
-    Info("Call notes are left out of your phone's backup, so they won't move to a new phone.", "info")
+    Info("Call notes are never put in your online backup. They only move if you copy one phone straight to another.", "info")
 
     Label("ON THIS PHONE")
     Fact("note", "Call notes", "${memos.size}")

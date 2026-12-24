@@ -87,7 +87,7 @@ fun VoicemailScreen() {
         runCatching { askRole.launch(context.getSystemService(RoleManager::class.java).createRequestRoleIntent(RoleManager.ROLE_DIALER)) }
             .onFailure { toast(context, "Set Bitcall as your phone app in Android settings.") }
     }
-    val call = { Phone.call(context, "voicemail") }
+    val call = { Phone.call(context, "voicemail"); Unit }
 
     val l = loaded ?: return
     when {
