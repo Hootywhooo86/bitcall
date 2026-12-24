@@ -1,8 +1,9 @@
 package app.bitcall.ui
 
 import android.graphics.Bitmap
+import android.util.LruCache
+import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
@@ -10,7 +11,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -164,22 +164,22 @@ fun paintScene(w: Int, h: Int, tod: TimeOfDay, place: Place = Place.CITY, seed: 
             r(0, hor + 2, w, 24, s.sky[2]); r(0, hor + 2, w, 1, s.sky.last())
             val b = Random(5)
             repeat(w / 6) { r(b.nextInt(w), hor + 4 + b.nextInt(14), b.nextInt(3, 9), 1, s.sky[4]) }
-            val lx = (w * .12f).toInt() // lighthouse
-            for (k in 0 until 26) r(lx + k / 12, hor - 22 + k, 8 - k / 12 * 0, 1, if ((k / 5) % 2 == 0) 0xFFFBF6FF.toInt() else 0xFFE0384F.toInt())
+            val lx = (w * .84f).toInt() // lighthouse, clear of the radio tower
+            for (k in 0 until 26) r(lx + k / 12, hor - 22 + k, 8 - k / 12, 1, if ((k / 5) % 2 == 0) 0xFFFBF6FF.toInt() else 0xFFE0384F.toInt())
             r(lx - 1, hor - 24, 10, 2, s.city); r(lx + 1, hor - 28, 6, 4, s.win); r(lx, hor - 30, 8, 2, 0xFFE0384F.toInt())
             beacons += intArrayOf(lx + 3, hor - 27)
         }
         Place.MOON_BASE -> {
-            for ((dx, rr) in listOf((w * .2f).toInt() to 13, (w * .33f).toInt() to 8, (w * .86f).toInt() to 10)) {
-                for (yy in -rr..0) for (xx in -rr..rr) if (xx * xx + yy * yy <= rr * rr) r(dx + xx, hor + 12 + yy, 1, 1, if (xx + yy < -rr / 2) 0xFFB9B2DC.toInt() else if (xx > rr / 2) 0xFF4A4378.toInt() else 0xFF8179B0.toInt())
-                r(dx - rr / 2, hor + 6, 3, 2, 0xFF6BE6EE.toInt()); r(dx, hor + 6, 3, 2, 0xFF6BE6EE.toInt())
-                beacons += intArrayOf(dx, hor + 12 - rr - 2)
+            for ((dx, rr) in listOf((w * .3f).toInt() to 13, (w * .42f).toInt() to 8, (w * .9f).toInt() to 11)) {
+                for (yy in -rr..0) for (xx in -rr..rr) if (xx * xx + yy * yy <= rr * rr) r(dx + xx, hor + 3 + yy, 1, 1, if (xx + yy < -rr / 2) 0xFFB9B2DC.toInt() else if (xx > rr / 2) 0xFF4A4378.toInt() else 0xFF8179B0.toInt())
+                r(dx - rr / 2, hor - 2, 3, 2, 0xFF6BE6EE.toInt()); r(dx, hor - 2, 3, 2, 0xFF6BE6EE.toInt())
+                beacons += intArrayOf(dx, hor + 3 - rr - 2)
             }
         }
     }
     // Hill, then the grass (or moon dust) Bit stands on.
     if (place != Place.SEASIDE) for (x in 0 until w) {
-        val y = hor + 16 - soft(x, 20, 16, 150f)
+        val y = hor + (if (moonDust) 18 else 16) - soft(x, 20, 16, 150f)
         r(x, y, 1, h, if (moonDust) 0xFF2F285C.toInt() else s.hill[0]); r(x, y, 1, 1, if (moonDust) 0xFF6A5FA6.toInt() else s.hill[1])
     }
     val g = if (moonDust) listOf(0xFF4A4378.toInt(), 0xFF6A5FA6.toInt(), 0xFFB9B2DC.toInt()) else if (place == Place.SEASIDE) listOf(0xFFA84A1E.toInt(), 0xFFF09A22.toInt(), 0xFFFFD147.toInt()) else s.ground
@@ -208,6 +208,8 @@ fun paintScene(w: Int, h: Int, tod: TimeOfDay, place: Place = Place.CITY, seed: 
     return Scene(w, h, buf, s, stars, clouds, windows, beacons)
 }
 
+private val sceneCache = LruCache<String, Pair<Scene, ImageBitmap>>(4)
+
 /** Steps [fps] times a second while the app is visible. Read it only inside a draw block. */
 @Composable
 fun rememberStep(fps: Int, running: Boolean = true): androidx.compose.runtime.IntState {
@@ -230,12 +232,15 @@ fun SceneBackdrop(modifier: Modifier = Modifier, place: Place = Place.CITY, towe
         if (w < 8 || h < 24) return@BoxWithConstraints
         var tod by remember { mutableStateOf(time ?: timeOfDay()) }
         LaunchedEffect(time) { while (true) { tod = time ?: timeOfDay(); delay(60_000) } }
-        val painted by produceState<Pair<Scene, ImageBitmap>?>(null, w, h, tod, place, towers, seed) {
-            value = withContext(Dispatchers.Default) {
-                val s = paintScene(w, h, tod, place, seed, towers)
-                s to Bitmap.createBitmap(s.pixels, s.w, s.h, Bitmap.Config.ARGB_8888).asImageBitmap()
-            }
+        val key = "$w:$h:$tod:$place:$towers:$seed"
+        fun paint(): Pair<Scene, ImageBitmap> {
+            val s = paintScene(w, h, tod, place, seed, towers)
+            return (s to Bitmap.createBitmap(s.pixels, s.w, s.h, Bitmap.Config.ARGB_8888).asImageBitmap()).also { sceneCache.put(key, it) }
         }
+        val preview = LocalInspectionMode.current // still pictures can't wait for a background thread
+        // Already painted this session? Show it on the very first frame, with no flash of plain sky.
+        var painted by remember { mutableStateOf(sceneCache.get(key) ?: if (preview) paint() else null) }
+        LaunchedEffect(key) { painted = sceneCache.get(key) ?: withContext(Dispatchers.Default) { paint() } }
         val scene = painted
         val fallback = Color(SKIES.getValue(tod).sky[2])
         Canvas(Modifier.fillMaxSize().graphicsLayer {}) {
@@ -277,6 +282,5 @@ fun SceneBackdrop(modifier: Modifier = Modifier, place: Place = Place.CITY, towe
                 if (beat) { r(b[0] - 1, b[1] - 1, 3, 3, 0xFFFF7A66.toInt()); r(b[0] - 3, b[1], 1, 1, 0xFFE0384F.toInt()); r(b[0] + 3, b[1], 1, 1, 0xFFE0384F.toInt()); r(b[0], b[1] - 3, 1, 1, 0xFFE0384F.toInt()) }
             } else if (beat) r(b[0], b[1], 1, 1, 0xFFFF7A66.toInt())
         }
-        Box(Modifier)
     }
 }
