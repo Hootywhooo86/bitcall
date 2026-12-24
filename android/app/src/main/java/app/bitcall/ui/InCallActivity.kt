@@ -347,7 +347,7 @@ internal fun InCallScreen(ui: CallUi, calls: List<CallUi>, onEarMode: (Boolean) 
 
     val gate = rememberAnswerGate(ui.call)
     val answer = { gate.run(true) { CallManager.answer() } }
-    val decline = { gate.run(false) { declined = ui.call; CallManager.hangup() } }
+    val decline = { gate.run(false) { declined = ui.call; CallManager.declineRinging() } }
     val strips: @Composable () -> Unit = {
         Strips(ui, held, hold, ringing, pinnedHuman = hold == HoldState.HUMAN) { declined = null; held?.let { CallManager.endCall(it) } }
     }
