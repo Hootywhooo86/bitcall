@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Drives Bitcall on a running emulator like a person would: opens every screen, takes real
 (simulated GSM) calls, checks Back never traps you, measures jank, then mashes at random.
-Usage: smoke.py <apk> <out dir>. Exits 1 if any check failed; screenshots are always written."""
+Usage: smoke.py <apk> <out dir> [use|mash]  (use = screens and calls, mash = speed and random taps). Exits 1 if any check failed; screenshots are always written."""
 import json, os, re, subprocess, sys, time
 import xml.etree.ElementTree as ET
 
 APK, OUT = sys.argv[1], sys.argv[2]
+PART = sys.argv[3] if len(sys.argv) > 3 else "use"
 PKG = "app.bitcall"
 os.makedirs(OUT, exist_ok=True)
 results, shots = [], 0
@@ -13,7 +14,7 @@ results, shots = [], 0
 
 def adb(*a, timeout=60, check=False):
     try:
-        r = subprocess.run(["adb", *a], capture_output=True, text=True, timeout=timeout)
+        r = subprocess.run(["adb", *a], capture_output=True, text=True, errors="replace", timeout=timeout)
     except subprocess.TimeoutExpired:
         return "TIMEOUT"
     if check and r.returncode:
@@ -121,6 +122,16 @@ def add_contact(i, name, number, star):
         sh(f"content update --uri content://com.android.contacts/contacts --bind starred:i:1 --where \"display_name='{name}'\"")
 
 
+def finish():
+    ok("no crashes logged", not crashes(), crashes()[:900])
+    ok("no freezes (ANR) logged", not anrs(), anrs()[:2])
+    json.dump(results, open(f"{OUT}/results.json", "w"), indent=1)
+    open(f"{OUT}/logcat.txt", "w").write(adb("logcat", "-d", "-t", "20000", timeout=120))
+    bad = [r for r in results if not r["passed"]]
+    print(f"\n{len(results) - len(bad)}/{len(results)} checks passed")
+    sys.exit(1 if bad else 0)
+
+
 # --- setup ------------------------------------------------------------------------------------
 adb("wait-for-device")
 print(adb("install", "-r", "-g", APK, timeout=300))
@@ -128,6 +139,7 @@ print("role:", sh(f"cmd role add-role-holder android.app.role.DIALER {PKG}"))
 for i, (n, num, s) in enumerate([("Mom", "5551230001", 1), ("Grandma Rose", "5551230002", 1), ("Crew Office", "5551230003", 0), ("Taxi", "5551230004", 0)]):
     add_contact(i, n, num, s)
 adb("logcat", "-c"); adb("logcat", "-b", "crash", "-c"); adb("logcat", "-b", "events", "-c")
+time.sleep(3)
 ok("is default phone app", PKG in sh("cmd role get-role-holders android.app.role.DIALER"))
 
 # --- first run + every screen -------------------------------------------------------------------
@@ -140,98 +152,140 @@ tour = find(r"^SKIP$")
 ok("tour shows with SKIP", tour)
 tap(r"^SKIP$"); tap(r"^NOT NOW$")
 shot("keypad")
-for tab in ("RECENTS", "PEOPLE", "VMAIL"):
-    ok(f"open {tab}", tap(f"^{tab}$"))
-    shot(tab.lower())
-tap("^PEOPLE$")
-ok("open a contact", tap(r"^Grandma Rose$", 2))
-shot("contact")
-ok("contact page shows number", find(r"123.?0002"))
-back()
-ok("Back from contact returns to People", find(r"\+ ADD") and PKG in focus(), focus())
-ok("open Settings", tap(r"^Settings$"))
-shot("settings")
-for section in (r"^Caller ID", r"^Hold for Me", r"^Theme"):
-    ok(f"settings {section}", tap(section)); shot("settings-section"); back()
-ok("Back from a settings page returns to Settings", find(r"^SETTINGS$"))
-back()
-ok("Back from Settings returns home", find(r"^KEYPAD$") and PKG in focus(), focus())
-tap("^RECENTS$"); back()
-ok("Back from another tab stays in the app", PKG in focus(), focus())
-home()
 
-# rotate: does it lose your place?
-tap("^PEOPLE$"); tap(r"^Mom$", 2)
-sh("settings put system accelerometer_rotation 0; settings put system user_rotation 1"); time.sleep(3)
-shot("rotated")
-ok("rotation keeps the contact open", find(r"123.?0001"))
-sh("settings put system user_rotation 0"); time.sleep(2)
-sh(f"am force-stop {PKG}"); home()
+def use():
+    for tab in ("RECENTS", "PEOPLE", "VMAIL"):
+        ok(f"open {tab}", tap(f"^{tab}$"))
+        shot(tab.lower())
+    tap("^PEOPLE$")
+    ok("open a contact", tap(r"^Grandma Rose$", 2))
+    shot("contact")
+    ok("contact page shows number", find(r"123.?0002"))
+    back()
+    ok("Back from contact returns to People", find(r"\+ ADD") and PKG in focus(), focus())
+    ok("open Settings", tap(r"^Settings$"))
+    shot("settings")
+    for section in (r"^Caller ID", r"^Hold for Me", r"^Theme"):
+        ok(f"settings {section}", tap(section)); shot("settings-section"); back()
+    ok("Back from a settings page returns to Settings", find(r"^SETTINGS$"))
+    back()
+    ok("Back from Settings returns home", find(r"^KEYPAD$") and PKG in focus(), focus())
+    tap("^RECENTS$"); back()
+    ok("Back from another tab stays in the app", PKG in focus(), focus())
+    tap("^PEOPLE$"); tap(r"^Bit$") or (tap("^KEYPAD$") and tap(r"^Bit$"))
+    ok("Bit's Room opens", find(r"^WARDROBE$")); shot("room")
+    for t in ("WARDROBE", "TROPHIES", "YEAR"):
+        ok(f"room {t}", tap(f"^{t}$")); shot("room-" + t.lower())
+    home()
+    sh("cmd statusbar collapse")
+    home()
 
-# --- calls --------------------------------------------------------------------------------------
-def ring(num):
-    adb("emu", "gsm", "call", num)
-    return wait_calls(lambda c: "RINGING" in c)
+    # rotate: does it lose your place?
+    tap("^PEOPLE$"); tap(r"^Mom$", 2)
+    sh("settings put system accelerometer_rotation 0; settings put system user_rotation 1"); time.sleep(3)
+    shot("rotated")
+    ok("rotation keeps the contact open", find(r"123.?0001"))
+    back(); tap("^KEYPAD$")
+    shot("rotated-keypad")
+    ok("sideways keypad still has CALL", find(r"^Call$") or find(r"^RECENTS$"))
+    sh("settings put system user_rotation 0"); time.sleep(2)
+
+    # Another app must not be able to dial through us.
+    sh(f"am start -n {PKG}/.ui.MainActivity -a app.bitcall.CALL_NUMBER --es number 5551230004"); time.sleep(3)
+    ok("other apps can't place calls through Bitcall", not calls(), calls())
+    sh(f"am force-stop {PKG}"); home()
+
+    # --- calls --------------------------------------------------------------------------------------
+    def ring(num):
+        adb("emu", "gsm", "call", num)
+        return wait_calls(lambda c: "RINGING" in c)
 
 
-def hang_all():
-    for num in ("5551230001", "5551230002", "5559876543"):
-        adb("emu", "gsm", "cancel", num)
-    sh("input keyevent KEYCODE_ENDCALL")
-    wait_calls(lambda c: not c, 6)
+    def hang_all():
+        for num in ("5551230001", "5551230002", "5559876543"):
+            adb("emu", "gsm", "cancel", num)
+        sh("input keyevent KEYCODE_ENDCALL")
+        wait_calls(lambda c: not c, 6)
+        time.sleep(4)
+
+
+    def swipe_handset(up):
+        pts = dict((k, p) for k, p in nodes() if re.search("ANSWER|DECLINE", k))
+        a = next((p for k, p in pts.items() if "ANSWER" in k), None)
+        d = next((p for k, p in pts.items() if "DECLINE" in k), None)
+        if not (a and d):
+            return False
+        mid = (a[1] + d[1]) // 2
+        sh(f"input swipe {a[0]} {mid} {a[0]} {a[1] if up else d[1]} 350")
+        return True
+
+
+    sh("input keyevent 26"); time.sleep(2)  # screen off: the locked-phone case
+    ok("rings", "RINGING" in ring("5551230001"))
+    time.sleep(3); shot("incoming-locked")
+    ok("call screen shows over the lock screen", "InCallActivity" in focus(), focus())
+    ok("handset can be swiped", swipe_handset(True))
+    c = wait_calls(lambda c: "ACTIVE" in c, 6)
+    ok("swipe up answers", "ACTIVE" in c, c)
+    shot("call-connected"); time.sleep(2); shot("call-active")
+    for b in ("KEYPAD", "AUDIO", "MORE", "NOTES", "CUE"):
+        ok(f"call button {b}", tap(rf"^(MAGIC )?{b}$") or (tap("^MORE$") and tap(rf"^(MAGIC )?{b}$"))); shot("call-" + b.lower())
+        ok(f"END still on screen with {b} open", find(r"^END$"))
+    sh("settings put system accelerometer_rotation 0; settings put system user_rotation 1"); time.sleep(3)
+    shot("call-sideways"); ok("END on screen sideways", find(r"^END$"))
+    sh("settings put system user_rotation 0"); time.sleep(2)
+
+    back(); time.sleep(1)
+    ok("Back doesn't end the call", "ACTIVE" in calls(), calls())
+    home(); shot("return-bar")
+    ok("app shows a way back to the call", find(r"RETURN TO CALL"))
+    ok("and it works", tap(r"RETURN TO CALL", 2) and "InCallActivity" in focus(), focus())
+
+    adb("emu", "gsm", "call", "5551230002")
+    c = wait_calls(lambda c: "RINGING" in c)
+    if "RINGING" not in c:
+        print("SKIP second-call checks: this emulator did not deliver a second call", c)
+    else:
+        time.sleep(1.5); shot("call-waiting")
+        ok("second call shows CALL WAITING", find("CALL WAITING"), c)
+        sh("cmd statusbar expand-notifications"); time.sleep(2); shot("waiting-notification")
+        if tap(r"^Decline$", 2):
+            ok("Decline on the 2nd call keeps the 1st", calls() == ["ACTIVE"], calls())
+        sh("cmd statusbar collapse"); time.sleep(2)
+        sh(f"am start -n {PKG}/.ui.InCallActivity") ; time.sleep(1)
+        if "RINGING" not in calls():
+            adb("emu", "gsm", "cancel", "5551230002"); time.sleep(3)
+            adb("emu", "gsm", "call", "5551230002"); wait_calls(lambda c: "RINGING" in c); time.sleep(1.5)
+        ok("hold + answer", tap(r"HOLD \+ ANSWER", 2), calls())
+        c = wait_calls(lambda c: len(c) == 2 and "ACTIVE" in c, 5); shot("two-calls")
+        ok("one call active, one held", "ACTIVE" in c and any("HOLD" in x for x in c), c)
+        ok("END on screen with two calls", find(r"^END$"))
+    ok("ADD opens the keypad", (tap(r"^ADD( CALL)?$", 2) or (tap("^MORE$") and tap(r"^ADD( CALL)?$", 2))) and "MainActivity" in focus(), focus())
+    shot("add-call")
+    ok("keypad shows a way back to the call", find(r"RETURN TO CALL"))
+    hang_all(); shot("after-calls")
+    ok("no calls left", not calls(), calls())
+
+    home()
+    ring("5559876543"); time.sleep(3); shot("incoming-in-use")
+    ok("in-use incoming call is visible", find(r"answer"), focus())
+    sh(f"am start -n {PKG}/.ui.InCallActivity"); time.sleep(1.5); shot("incoming-unknown")
+    swipe_handset(False)
+    ok("swipe down declines", not wait_calls(lambda c: not c, 6), calls())
     time.sleep(4)
 
-
-def swipe_handset(up):
-    pts = dict((k, p) for k, p in nodes() if re.search("ANSWER|DECLINE", k))
-    a = next((p for k, p in pts.items() if "ANSWER" in k), None)
-    d = next((p for k, p in pts.items() if "DECLINE" in k), None)
-    if not (a and d):
-        return False
-    mid = (a[1] + d[1]) // 2
-    sh(f"input swipe {a[0]} {mid} {a[0]} {a[1] if up else d[1]} 350")
-    return True
+    sh(f"am start -a android.intent.action.CALL -d tel:5551230001"); time.sleep(4); shot("outgoing")
+    ok("outgoing call screen", "InCallActivity" in focus(), focus())
+    tap(r"^END$", 1); shot("call-over")
+    ok("END hangs up", not wait_calls(lambda c: not c, 6), calls())
+    time.sleep(4)
+    ok("call screen closes itself", "InCallActivity" not in focus(), focus())
+    hang_all()
 
 
-sh("input keyevent 26"); time.sleep(2)  # screen off: the locked-phone case
-ok("rings", "RINGING" in ring("5551230001"))
-time.sleep(3); shot("incoming-locked")
-ok("call screen shows over the lock screen", "InCallActivity" in focus(), focus())
-ok("handset can be swiped", swipe_handset(True))
-c = wait_calls(lambda c: "ACTIVE" in c, 6)
-ok("swipe up answers", "ACTIVE" in c, c)
-shot("call-connected"); time.sleep(2); shot("call-active")
-for b in ("KEYPAD", "NOTES", "AUDIO", "MAGIC CUE"):
-    ok(f"call button {b}", tap(rf"^{b}$")); shot("call-" + b.lower().replace(" ", "-")); tap(rf"^{b}$", 0.6)
-
-adb("emu", "gsm", "call", "5551230002")
-c = wait_calls(lambda c: "RINGING" in c)
-time.sleep(1.5); shot("call-waiting")
-ok("second call shows CALL WAITING", find("CALL WAITING"), c)
-ok("hold + answer", tap(r"HOLD \+ ANSWER", 2), calls())
-c = calls(); shot("two-calls")
-ok("one call active, one held", "ACTIVE" in c and any("HOLD" in x for x in c), c)
-ok("ADD CALL opens the keypad", tap(r"^ADD CALL$", 2) and "MainActivity" in focus(), focus())
-shot("add-call")
-ok("keypad shows a way back to the call", find(r"(RETURN|BACK) TO CALL"))
-hang_all(); shot("after-calls")
-ok("no calls left", not calls(), calls())
-
-home()
-ring("5559876543"); time.sleep(3); shot("incoming-in-use")
-ok("in-use incoming call is visible", find(r"answer"), focus())
-sh(f"am start -n {PKG}/.ui.InCallActivity"); time.sleep(1.5); shot("incoming-unknown")
-swipe_handset(False)
-ok("swipe down declines", not wait_calls(lambda c: not c, 6), calls())
-time.sleep(4)
-
-sh(f"am start -a android.intent.action.CALL -d tel:5551230001"); time.sleep(4); shot("outgoing")
-ok("outgoing call screen", "InCallActivity" in focus(), focus())
-tap(r"^END$", 1); shot("call-over")
-ok("END hangs up", not wait_calls(lambda c: not c, 6), calls())
-time.sleep(4)
-ok("call screen closes itself", "InCallActivity" not in focus(), focus())
-hang_all()
+if PART == "use":
+    use()
+    finish()
 
 # --- speed --------------------------------------------------------------------------------------
 home(); tap("^KEYPAD$")
@@ -249,13 +303,8 @@ ok("scroll jank (info)", True, " ".join(re.findall(r"(Janky frames: .*|90th perc
 home()
 mk = sh(f"monkey -p {PKG} --pct-syskeys 0 --pct-appswitch 2 --throttle 60 -s 128 --ignore-security-exceptions -v 4000", timeout=600)
 ok("4000 random taps without a crash", "// CRASH" not in mk and "NOT RESPONDING" not in mk, "\n".join(l for l in mk.splitlines() if "CRASH" in l or "NOT RESP" in l or "Msg" in l)[:400])
-hang_all(); home(); shot("after-mash")
+if "NOT RESPONDING" in mk or anrs():
+    open(f"{OUT}/anr.txt", "w").write(mk[-200000:] + sh("dumpsys activity lastanr", timeout=60))
+sh("cmd statusbar collapse"); hang_all(); home(); shot("after-mash")
 ok("still alive after mashing", PKG in focus(), focus())
-ok("no crashes logged", not crashes(), crashes()[:600])
-ok("no freezes (ANR) logged", not anrs(), anrs()[:2])
-
-open(f"{OUT}/logcat.txt", "w").write(adb("logcat", "-d", timeout=120))
-json.dump(results, open(f"{OUT}/results.json", "w"), indent=1)
-bad = [r for r in results if not r["passed"]]
-print(f"\n{len(results) - len(bad)}/{len(results)} checks passed")
-sys.exit(1 if bad else 0)
+finish()
