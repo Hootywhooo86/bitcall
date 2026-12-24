@@ -106,7 +106,10 @@ class FallbackEngine(private val first: TextEngine, private val second: TextEngi
         first.generate(system, user, maxTokens, temperature) ?: second?.generate(system, user, maxTokens, temperature)
 }
 
-/** The API key, encrypted with a key that never leaves the phone's secure hardware (Android Keystore). */
+/**
+ * The API key, encrypted with a key that never leaves the phone's secure hardware (Android Keystore).
+ * That hardware can take a while to answer: from the main thread use the suspending versions.
+ */
 object KeyVault {
     private const val ALIAS = "bitcall-cloud-key"
     private fun prefs(c: Context) = c.getSharedPreferences("vault", Context.MODE_PRIVATE)
@@ -137,6 +140,11 @@ object KeyVault {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.DECRYPT_MODE, secret(), GCMParameterSpec(128, iv)) }
         String(cipher.doFinal(enc))
     }.getOrNull()
+
+    suspend fun load(c: Context): String? = withContext(Dispatchers.IO) { get(c) }
+    suspend fun loadMasked(c: Context): String? = withContext(Dispatchers.IO) { masked(c) }
+    /** False if the phone's key store refused to save it. */
+    suspend fun save(c: Context, key: String?): Boolean = withContext(Dispatchers.IO) { runCatching { set(c, key) }.isSuccess }
 
     fun has(c: Context) = prefs(c).contains("key")
 

@@ -15,6 +15,10 @@ import app.bitcall.R
 import app.bitcall.data.ContactsRepo
 import app.bitcall.data.Phone
 import app.bitcall.ui.MainActivity
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 /**
  * Missed-call notifications. Android asks the default phone app to post these (and to clear them),
@@ -24,9 +28,12 @@ class MissedCallReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != TelecomManager.ACTION_SHOW_MISSED_CALLS_NOTIFICATION) return
         val count = intent.getIntExtra(TelecomManager.EXTRA_NOTIFICATION_COUNT, 0)
-        if (count <= 0) { MissedCalls.cancel(context); return }
+        // Only the notification: telling Telecom "seen" here makes it send this very broadcast again, forever.
+        if (count <= 0) { MissedCalls.dismiss(context); return }
         val number = intent.getStringExtra(TelecomManager.EXTRA_NOTIFICATION_PHONE_NUMBER)
-        MissedCalls.show(context, count, number)
+        val app = context.applicationContext
+        val pending = goAsync()
+        MissedCalls.io.launch { try { MissedCalls.show(app, count, number) } finally { pending?.finish() } }
     }
 }
 
@@ -34,7 +41,9 @@ object MissedCalls {
     const val CH_MISSED = "missed"
     const val CH_REMINDER = "reminders"
     private const val ID_MISSED = 20
+    internal val io = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    /** Looks the caller's name up: call off the main thread. */
     fun show(context: Context, count: Int, number: String?) {
         val name = ContactsRepo.lookup(context, number)?.name
         val who = name ?: number?.let(Phone::pretty) ?: "Unknown"
@@ -48,7 +57,8 @@ object MissedCalls {
         if (!number.isNullOrBlank()) {
             n.addAction(Notification.Action.Builder(null, "Call back", callIntent(context, number, 30)).build())
             n.addAction(Notification.Action.Builder(null, "Text", PendingIntent.getActivity(
-                context, 31, Intent(Intent.ACTION_SENDTO, Uri.fromParts("smsto", number, null)), PendingIntent.FLAG_IMMUTABLE,
+                context, 31, Intent(Intent.ACTION_SENDTO, Uri.fromParts("smsto", number, null)),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
             )).build())
             n.addAction(Notification.Action.Builder(null, "Remind me in 1 hr", PendingIntent.getBroadcast(
                 context, 32,
@@ -60,10 +70,18 @@ object MissedCalls {
         runCatching { context.getSystemService(NotificationManager::class.java).notify(ID_MISSED, n.build()) }
     }
 
-    /** Clear the notification and mark missed calls as seen (opening Recents does this). */
-    @android.annotation.SuppressLint("MissingPermission") // allowed for the default phone app, which Bitcall is
+    /** Takes the notification down and nothing else. */
+    fun dismiss(context: Context) = context.getSystemService(NotificationManager::class.java).cancel(ID_MISSED)
+
+    /** Clear the notification and mark missed calls as seen (opening Recents does this). Safe on any thread. */
     fun cancel(context: Context) {
-        context.getSystemService(NotificationManager::class.java).cancel(ID_MISSED)
+        dismiss(context)
+        val app = context.applicationContext
+        io.launch { markSeen(app) }
+    }
+
+    @android.annotation.SuppressLint("MissingPermission") // allowed for the default phone app, which Bitcall is
+    internal fun markSeen(context: Context) {
         runCatching { context.getSystemService(TelecomManager::class.java).cancelMissedCallsNotification() }
         runCatching {
             context.contentResolver.update(
@@ -80,10 +98,9 @@ object MissedCalls {
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
     )
 
-    /** Opens Bitcall and dials [number] (notification buttons can't place calls directly). */
+    /** Dials [number] (notification buttons can't place calls directly). */
     fun callIntent(context: Context, number: String, code: Int): PendingIntent = PendingIntent.getActivity(
-        context, code, Intent(context, MainActivity::class.java).setAction(MainActivity.ACTION_CALL_NUMBER)
-            .putExtra(MainActivity.EXTRA_NUMBER, number).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        context, code, CallNumberActivity.intent(context, number),
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
     )
 }
@@ -100,7 +117,8 @@ class ReminderReceiver : BroadcastReceiver() {
             val at = System.currentTimeMillis() + inMinutes * 60_000L
             val pi = PendingIntent.getBroadcast(
                 context, number.hashCode(),
-                Intent(context, ReminderReceiver::class.java).setAction(FIRE).putExtra(NUMBER, number).putExtra(NAME, name),
+                // The address keeps reminders for different numbers apart even if their codes collide.
+                Intent(context, ReminderReceiver::class.java).setAction(FIRE).setData(Uri.fromParts("tel", number, null)).putExtra(NUMBER, number).putExtra(NAME, name),
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
             )
             // Inexact is fine for "about an hour", and needs no special alarm permission.
@@ -114,12 +132,15 @@ class ReminderReceiver : BroadcastReceiver() {
         when (intent.action) {
             SNOOZE -> {
                 schedule(context, number, name, 60)
-                MissedCalls.cancel(context)
+                MissedCalls.dismiss(context)
+                val app = context.applicationContext
+                val pending = goAsync()
+                MissedCalls.io.launch { try { MissedCalls.markSeen(app) } finally { pending?.finish() } }
             }
             FIRE -> {
                 val n = Notification.Builder(context, MissedCalls.CH_REMINDER)
                     .setSmallIcon(R.drawable.ic_stat_call)
-                    .setContentTitle("⏰ Call $name back")
+                    .setContentTitle("Call $name back")
                     .setContentText("You asked to be reminded.")
                     .setAutoCancel(true)
                     .setContentIntent(MissedCalls.callIntent(context, number, number.hashCode() + 1))

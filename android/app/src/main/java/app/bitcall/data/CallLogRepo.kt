@@ -1,6 +1,9 @@
 package app.bitcall.data
 
+import android.content.ContentResolver
 import android.content.Context
+import android.net.Uri
+import android.os.Bundle
 import android.provider.BlockedNumberContract
 import android.provider.CallLog
 import android.content.ContentValues
@@ -16,7 +19,9 @@ data class CallEntry(
     val date: Long,
     val durationSec: Long,
 ) {
-    val missed get() = type == CallLog.Calls.MISSED_TYPE || type == CallLog.Calls.REJECTED_TYPE
+    /** You didn't get to it. A call you turned down yourself is [declined], not missed. */
+    val missed get() = type == CallLog.Calls.MISSED_TYPE
+    val declined get() = type == CallLog.Calls.REJECTED_TYPE
     val outgoing get() = type == CallLog.Calls.OUTGOING_TYPE
 }
 
@@ -33,21 +38,42 @@ data class CallStats(
 )
 
 object CallLogRepo {
-    suspend fun recent(context: Context, limit: Int = 300): List<CallEntry> = withContext(Dispatchers.IO) {
-        runCatching {
-            context.contentResolver.query(
-                CallLog.Calls.CONTENT_URI,
-                arrayOf(CallLog.Calls._ID, CallLog.Calls.NUMBER, CallLog.Calls.CACHED_NAME, CallLog.Calls.TYPE, CallLog.Calls.DATE, CallLog.Calls.DURATION),
-                null, null, "${CallLog.Calls.DATE} DESC",
-            )?.use { c ->
-                buildList {
-                    while (c.moveToNext() && size < limit) add(
-                        CallEntry(c.getLong(0), c.getString(1).orEmpty(), c.getString(2), c.getInt(3), c.getLong(4), c.getLong(5))
-                    )
-                }
-            }
-        }.getOrNull().orEmpty()
+    private val COLUMNS = arrayOf(
+        CallLog.Calls._ID, CallLog.Calls.NUMBER, CallLog.Calls.CACHED_NAME, CallLog.Calls.TYPE, CallLog.Calls.DATE, CallLog.Calls.DURATION,
+    )
+
+    suspend fun recent(context: Context, limit: Int = 300): List<CallEntry> = recentOrNull(context, limit).orEmpty()
+
+    /** The newest [limit] calls, or null if the call log couldn't be read (which isn't "no calls"). */
+    suspend fun recentOrNull(context: Context, limit: Int = 300): List<CallEntry>? = withContext(Dispatchers.IO) {
+        if (limit <= 0) return@withContext emptyList()
+        // The call log takes its limit from the address; the Bundle limit is the general Android way.
+        // Providers may ignore either, so rows are counted while reading too.
+        val limited = CallLog.Calls.CONTENT_URI.buildUpon()
+            .appendQueryParameter(CallLog.Calls.LIMIT_PARAM_KEY, limit.toString()).build()
+        read(context, limited, null, null, limit) ?: read(context, CallLog.Calls.CONTENT_URI, null, null, limit)
     }
+
+    /** Every call after [afterMs], newest first and with no row cap. Null if the call log couldn't be read. */
+    suspend fun since(context: Context, afterMs: Long): List<CallEntry>? = withContext(Dispatchers.IO) {
+        read(context, CallLog.Calls.CONTENT_URI, "${CallLog.Calls.DATE} > ?", arrayOf(afterMs.toString()), null)
+    }
+
+    private fun read(context: Context, uri: Uri, where: String?, args: Array<String>?, limit: Int?): List<CallEntry>? = runCatching {
+        val query = Bundle().apply {
+            putString(ContentResolver.QUERY_ARG_SQL_SORT_ORDER, "${CallLog.Calls.DATE} DESC")
+            where?.let { putString(ContentResolver.QUERY_ARG_SQL_SELECTION, it) }
+            args?.let { putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, it) }
+            limit?.let { putInt(ContentResolver.QUERY_ARG_LIMIT, it) }
+        }
+        context.contentResolver.query(uri, COLUMNS, query, null)?.use { c ->
+            buildList {
+                while ((limit == null || size < limit) && c.moveToNext()) add(
+                    CallEntry(c.getLong(0), c.getString(1).orEmpty(), c.getString(2), c.getInt(3), c.getLong(4), c.getLong(5))
+                )
+            }
+        }
+    }.getOrNull()
 
     fun delete(context: Context, id: Long) {
         runCatching { context.contentResolver.delete(CallLog.Calls.CONTENT_URI, "${CallLog.Calls._ID}=?", arrayOf(id.toString())) }

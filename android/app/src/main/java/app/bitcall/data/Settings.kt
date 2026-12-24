@@ -53,6 +53,10 @@ data class BitSettings(
     val cloudModel: String = "",
     val cloudJobs: Set<String> = setOf("summary", "ask"),
     val tourSeen: Boolean = false,
+    // Fun
+    val gameOn: Boolean = true,
+    val defaultTune: Int = 0, // index into ChipSound.TUNES, for callers without their own tune
+    val scenePlace: String = "CITY",
 ) {
     companion object {
         val DEFAULT_REPLIES = listOf(
@@ -75,17 +79,23 @@ object Settings {
         _state.value = load()
     }
 
+    /** Takes effect right away ([now] and [state] are new when this returns); saving happens in the background. */
+    @Synchronized
     fun update(block: (BitSettings) -> BitSettings) {
-        val next = block(_state.value)
+        val old = _state.value
+        val next = block(old)
+        if (next == old) return
         _state.value = next
-        save(next)
+        val e = prefs.edit()
+        FIELDS.filter { it.changed(old, next) }.forEach { it.write(e, next) }
+        e.apply()
     }
 
     private fun load(): BitSettings {
         val d = BitSettings()
         return BitSettings(
             palette = prefs.getString("palette", d.palette)!!,
-            keyColors = prefs.getString("keyColors", null)?.let { j ->
+            keyColors = json("keyColors") { j ->
                 JSONObject(j).let { o -> o.keys().asSequence().associate { it.toInt() to o.getLong(it) } }
             } ?: d.keyColors,
             crt = prefs.getBoolean("crt", d.crt),
@@ -102,10 +112,10 @@ object Settings {
             dndStart = prefs.getInt("dndStart", d.dndStart),
             dndEnd = prefs.getInt("dndEnd", d.dndEnd),
             dndAllowFavorites = prefs.getBoolean("dndAllowFavorites", d.dndAllowFavorites),
-            quickReplies = prefs.getString("quickReplies", null)?.let { j ->
+            quickReplies = json("quickReplies") { j ->
                 JSONArray(j).let { a -> List(a.length()) { a.getString(it) } }
             } ?: d.quickReplies,
-            speedDial = prefs.getString("speedDial", null)?.let { j ->
+            speedDial = json("speedDial") { j ->
                 JSONObject(j).let { o -> o.keys().asSequence().associate { it.toInt() to o.getString(it) } }
             } ?: d.speedDial,
             spamNumbers = prefs.getStringSet("spamNumbers", d.spamNumbers)!!.toSet(),
@@ -114,10 +124,10 @@ object Settings {
             assistedDialing = prefs.getBoolean("assistedDialing", d.assistedDialing),
             largeText = prefs.getBoolean("largeText", d.largeText),
             drivingMode = prefs.getBoolean("drivingMode", d.drivingMode),
-            contactTunes = prefs.getString("contactTunes", null)?.let { j ->
+            contactTunes = json("contactTunes") { j ->
                 JSONObject(j).let { o -> o.keys().asSequence().associateWith { o.getInt(it) } }
             } ?: d.contactTunes,
-            contactColors = prefs.getString("contactColors", null)?.let { j ->
+            contactColors = json("contactColors") { j ->
                 JSONObject(j).let { o -> o.keys().asSequence().associateWith { o.getLong(it) } }
             } ?: d.contactColors,
             neverAutoAudio = prefs.getStringSet("neverAutoAudio", d.neverAutoAudio)!!.toSet(),
@@ -131,50 +141,67 @@ object Settings {
             cloudModel = prefs.getString("cloudModel", d.cloudModel)!!,
             cloudJobs = prefs.getStringSet("cloudJobs", d.cloudJobs)!!.toSet(),
             tourSeen = prefs.getBoolean("tourSeen", d.tourSeen),
+            gameOn = prefs.getBoolean("gameOn", d.gameOn),
+            defaultTune = prefs.getInt("defaultTune", d.defaultTune),
+            scenePlace = prefs.getString("scenePlace", d.scenePlace)!!,
         )
     }
 
-    private fun save(s: BitSettings) {
-        prefs.edit()
-            .putString("palette", s.palette)
-            .putString("keyColors", JSONObject(s.keyColors.mapKeys { it.key.toString() }).toString())
-            .putBoolean("crt", s.crt)
-            .putBoolean("keySounds", s.keySounds)
-            .putBoolean("chipRingtone", s.chipRingtone)
-            .putBoolean("rejectSpam", s.rejectSpam)
-            .putBoolean("silenceUnknown", s.silenceUnknown)
-            .putBoolean("autoRecord", s.autoRecord)
-            .putBoolean("recordOnSpeaker", s.recordOnSpeaker)
-            .putBoolean("holdForMe", s.holdForMe)
-            .putBoolean("liveTranscript", s.liveTranscript)
-            .putBoolean("magicCue", s.magicCue)
-            .putBoolean("dndEnabled", s.dndEnabled)
-            .putInt("dndStart", s.dndStart)
-            .putInt("dndEnd", s.dndEnd)
-            .putBoolean("dndAllowFavorites", s.dndAllowFavorites)
-            .putString("quickReplies", JSONArray(s.quickReplies).toString())
-            .putString("speedDial", JSONObject(s.speedDial.mapKeys { it.key.toString() }).toString())
-            .putStringSet("spamNumbers", s.spamNumbers)
-            .putString("googleAccount", s.googleAccount)
-            .putBoolean("autoHeadphones", s.autoHeadphones)
-            .putBoolean("assistedDialing", s.assistedDialing)
-            .putBoolean("largeText", s.largeText)
-            .putBoolean("drivingMode", s.drivingMode)
-            .putString("contactTunes", JSONObject(s.contactTunes).toString())
-            .putString("contactColors", JSONObject(s.contactColors).toString())
-            .putStringSet("neverAutoAudio", s.neverAutoAudio)
-            .putString("aiMode", s.aiMode)
-            .putBoolean("aiAsked", s.aiAsked)
-            .putString("aiMainModel", s.aiMainModel)
-            .putString("aiFastModel", s.aiFastModel)
-            .putString("aiSpeechModel", s.aiSpeechModel)
-            .putBoolean("cloudOn", s.cloudOn)
-            .putString("cloudProvider", s.cloudProvider)
-            .putString("cloudModel", s.cloudModel)
-            .putStringSet("cloudJobs", s.cloudJobs)
-            .putBoolean("tourSeen", s.tourSeen)
-            .apply()
+    /** One damaged list must not stop the app from starting: that one goes back to its default. */
+    private fun <T> json(key: String, parse: (String) -> T): T? =
+        prefs.getString(key, null)?.let { j -> runCatching { parse(j) }.getOrNull() }
+
+    /** One saved setting: how to compare it and how to write it. */
+    private class Field(val key: String, val get: (BitSettings) -> Any?, val write: (SharedPreferences.Editor, BitSettings) -> Unit) {
+        fun changed(a: BitSettings, b: BitSettings) = get(a) != get(b)
     }
+
+    private val FIELDS = listOf(
+        Field("palette", { it.palette }) { e, s -> e.putString("palette", s.palette) },
+        Field("keyColors", { it.keyColors }) { e, s -> e.putString("keyColors", JSONObject(s.keyColors.mapKeys { it.key.toString() }).toString()) },
+        Field("crt", { it.crt }) { e, s -> e.putBoolean("crt", s.crt) },
+        Field("keySounds", { it.keySounds }) { e, s -> e.putBoolean("keySounds", s.keySounds) },
+        Field("chipRingtone", { it.chipRingtone }) { e, s -> e.putBoolean("chipRingtone", s.chipRingtone) },
+        Field("rejectSpam", { it.rejectSpam }) { e, s -> e.putBoolean("rejectSpam", s.rejectSpam) },
+        Field("silenceUnknown", { it.silenceUnknown }) { e, s -> e.putBoolean("silenceUnknown", s.silenceUnknown) },
+        Field("autoRecord", { it.autoRecord }) { e, s -> e.putBoolean("autoRecord", s.autoRecord) },
+        Field("recordOnSpeaker", { it.recordOnSpeaker }) { e, s -> e.putBoolean("recordOnSpeaker", s.recordOnSpeaker) },
+        Field("holdForMe", { it.holdForMe }) { e, s -> e.putBoolean("holdForMe", s.holdForMe) },
+        Field("liveTranscript", { it.liveTranscript }) { e, s -> e.putBoolean("liveTranscript", s.liveTranscript) },
+        Field("magicCue", { it.magicCue }) { e, s -> e.putBoolean("magicCue", s.magicCue) },
+        Field("dndEnabled", { it.dndEnabled }) { e, s -> e.putBoolean("dndEnabled", s.dndEnabled) },
+        Field("dndStart", { it.dndStart }) { e, s -> e.putInt("dndStart", s.dndStart) },
+        Field("dndEnd", { it.dndEnd }) { e, s -> e.putInt("dndEnd", s.dndEnd) },
+        Field("dndAllowFavorites", { it.dndAllowFavorites }) { e, s -> e.putBoolean("dndAllowFavorites", s.dndAllowFavorites) },
+        Field("quickReplies", { it.quickReplies }) { e, s -> e.putString("quickReplies", JSONArray(s.quickReplies).toString()) },
+        Field("speedDial", { it.speedDial }) { e, s -> e.putString("speedDial", JSONObject(s.speedDial.mapKeys { it.key.toString() }).toString()) },
+        Field("spamNumbers", { it.spamNumbers }) { e, s -> e.putStringSet("spamNumbers", s.spamNumbers) },
+        Field("googleAccount", { it.googleAccount }) { e, s -> e.putString("googleAccount", s.googleAccount) },
+        Field("autoHeadphones", { it.autoHeadphones }) { e, s -> e.putBoolean("autoHeadphones", s.autoHeadphones) },
+        Field("assistedDialing", { it.assistedDialing }) { e, s -> e.putBoolean("assistedDialing", s.assistedDialing) },
+        Field("largeText", { it.largeText }) { e, s -> e.putBoolean("largeText", s.largeText) },
+        Field("drivingMode", { it.drivingMode }) { e, s -> e.putBoolean("drivingMode", s.drivingMode) },
+        Field("contactTunes", { it.contactTunes }) { e, s -> e.putString("contactTunes", JSONObject(s.contactTunes).toString()) },
+        Field("contactColors", { it.contactColors }) { e, s -> e.putString("contactColors", JSONObject(s.contactColors).toString()) },
+        Field("neverAutoAudio", { it.neverAutoAudio }) { e, s -> e.putStringSet("neverAutoAudio", s.neverAutoAudio) },
+        Field("aiMode", { it.aiMode }) { e, s -> e.putString("aiMode", s.aiMode) },
+        Field("aiAsked", { it.aiAsked }) { e, s -> e.putBoolean("aiAsked", s.aiAsked) },
+        Field("aiMainModel", { it.aiMainModel }) { e, s -> e.putString("aiMainModel", s.aiMainModel) },
+        Field("aiFastModel", { it.aiFastModel }) { e, s -> e.putString("aiFastModel", s.aiFastModel) },
+        Field("aiSpeechModel", { it.aiSpeechModel }) { e, s -> e.putString("aiSpeechModel", s.aiSpeechModel) },
+        Field("cloudOn", { it.cloudOn }) { e, s -> e.putBoolean("cloudOn", s.cloudOn) },
+        Field("cloudProvider", { it.cloudProvider }) { e, s -> e.putString("cloudProvider", s.cloudProvider) },
+        Field("cloudModel", { it.cloudModel }) { e, s -> e.putString("cloudModel", s.cloudModel) },
+        Field("cloudJobs", { it.cloudJobs }) { e, s -> e.putStringSet("cloudJobs", s.cloudJobs) },
+        Field("tourSeen", { it.tourSeen }) { e, s -> e.putBoolean("tourSeen", s.tourSeen) },
+        Field("gameOn", { it.gameOn }) { e, s -> e.putBoolean("gameOn", s.gameOn) },
+        Field("defaultTune", { it.defaultTune }) { e, s -> e.putInt("defaultTune", s.defaultTune) },
+        Field("scenePlace", { it.scenePlace }) { e, s -> e.putString("scenePlace", s.scenePlace) },
+    )
+
+    /** The keys an update from [a] to [b] writes. */
+    internal fun changedKeys(a: BitSettings, b: BitSettings): Set<String> = FIELDS.filter { it.changed(a, b) }.map { it.key }.toSet()
+    internal val savedKeys: Set<String> get() = FIELDS.map { it.key }.toSet()
 
     fun inDndWindow(minuteOfDay: Int, s: BitSettings = now): Boolean {
         if (!s.dndEnabled) return false

@@ -6,6 +6,7 @@ import android.os.SystemClock
 import android.provider.CallLog
 import app.bitcall.data.CallEntry
 import app.bitcall.data.Contact
+import app.bitcall.data.Emergency
 import app.bitcall.data.Phone
 import app.bitcall.data.Settings
 import kotlinx.coroutines.Dispatchers
@@ -22,20 +23,28 @@ import org.json.JSONObject
  * the MAIN model handles after-call work (summaries, notes, call-log questions).
  */
 object BitAi {
+    private val slots = Mutex() // guards main and fast
     private var main: Pair<String, LlamaEngine>? = null
     private var fast: Pair<String, LlamaEngine>? = null
 
+    /** Loads the native library on first use: prefer [isNativeReady] from the main thread. */
     val nativeReady get() = LlamaBridge.available
+    suspend fun isNativeReady(): Boolean = LlamaBridge.ready()
     private val speechLock = Mutex()
 
     /** Cloud boost first (if you turned it on for [job]), else / then the on-device model. */
-    private fun engineFor(context: Context, role: ModelRole, job: Cloud.Job): TextEngine? {
+    private suspend fun engineFor(context: Context, role: ModelRole, job: Cloud.Job): TextEngine? = withContext(Dispatchers.IO) {
         val local = engine(context, role)
-        val cloud = Cloud.engine(context, job) ?: return local
-        return FallbackEngine(cloud, local)
+        val cloud = Cloud.engine(context, job)
+        if (cloud == null) local else FallbackEngine(cloud, local)
     }
 
-    private fun engine(context: Context, role: ModelRole): LlamaEngine? {
+    /** Off the main thread: this loads the native library and looks at files. */
+    private suspend fun engine(context: Context, role: ModelRole): LlamaEngine? = withContext(Dispatchers.IO) {
+        slots.withLock { pick(context, role) }
+    }
+
+    private fun pick(context: Context, role: ModelRole): LlamaEngine? {
         val s = Settings.now
         if (s.aiMode == "OFF" || !LlamaBridge.available) return null
         val wantMain = role == ModelRole.MAIN && s.aiMode == "FULL"
@@ -49,13 +58,16 @@ object BitAi {
     }
 
     /** Drop the big model from memory (called when a call starts). */
-    suspend fun releaseMain() { main?.second?.close(); main = null }
+    suspend fun releaseMain() {
+        val big = slots.withLock { main.also { main = null } }
+        big?.second?.close() // may wait for a running answer, so not while holding the lock
+    }
 
     // --- Family AI (other 128bit apps, via FamilyAiService) ----------------------------------
 
     private fun familyRole() = if (Settings.now.aiMode == "FULL") ModelRole.MAIN else ModelRole.FAST
 
-    /** True when the model the family would get is downloaded and the engine is in this build. */
+    /** True when the model the family would get is downloaded and the engine is in this build. Reads files: not on the main thread. */
     fun familyModelReady(context: Context): Boolean {
         if (!LlamaBridge.available) return false
         val s = Settings.now
@@ -77,23 +89,21 @@ object BitAi {
     }
 
     /** Whisper speech-to-text for voicemail and call recordings. Null when AI is off or the model isn't downloaded. */
-    suspend fun transcribe(context: Context, audio: Uri): String? {
+    suspend fun transcribe(context: Context, audio: Uri): String? = withContext(Dispatchers.Default) {
         val s = Settings.now
-        if (s.aiMode == "OFF" || !LlamaBridge.init(context)) return null
-        val spec = ModelCatalog.byId(s.aiSpeechModel) ?: return null
-        if (ModelManager.status(context, spec) != ModelStatus.Ready) return null
-        return withContext(Dispatchers.Default) {
-            speechLock.withLock {
-                val pcm = AudioDecoder.decode(context, audio) ?: return@withLock null
-                WhisperBridge.nativeTranscribe(ModelManager.file(context, spec).absolutePath, pcm, "auto", aiThreads)
-                    .trim().ifEmpty { null }
-            }
+        if (s.aiMode == "OFF" || !LlamaBridge.init(context)) return@withContext null
+        val spec = ModelCatalog.byId(s.aiSpeechModel) ?: return@withContext null
+        if (ModelManager.status(context, spec) != ModelStatus.Ready) return@withContext null
+        speechLock.withLock {
+            val pcm = AudioDecoder.decode(context, audio) ?: return@withLock null
+            WhisperBridge.nativeTranscribe(ModelManager.file(context, spec).absolutePath, pcm, "auto", aiThreads)
+                .trim().ifEmpty { null }
         }
     }
 
     /** Settings → "Test AI": proves the engine and chosen model work on this phone. */
     suspend fun selfTest(context: Context): String {
-        if (!LlamaBridge.init(context)) return "Engine missing from this build."
+        if (!withContext(Dispatchers.IO) { LlamaBridge.init(context) }) return "Engine missing from this build."
         val role = if (Settings.now.aiMode == "FULL") ModelRole.MAIN else ModelRole.FAST
         val e = engine(context, role) ?: return "Download the selected model first."
         val t0 = SystemClock.elapsedRealtime()
@@ -104,7 +114,7 @@ object BitAi {
 
     /** Settings → Cloud boost → ▶ TEST: one real request to the chosen provider and model. */
     suspend fun cloudTest(context: Context): String {
-        val key = KeyVault.get(context) ?: return "Paste your API key first."
+        val key = KeyVault.load(context) ?: return "Paste your API key first."
         val p = Cloud.provider()
         val model = Settings.now.cloudModel.ifBlank { p.defaultModel }
         val t0 = SystemClock.elapsedRealtime()
@@ -185,12 +195,27 @@ object BitAi {
 
     /** 0–100. 70+ is a "boss level" warning. */
     fun spamScore(number: String, isContact: Boolean, history: List<CallEntry>, verificationFailed: Boolean = false): Int {
-        if (isContact) return 0
+        val k = Phone.key(number)
+        return score(number, isContact, history.filter { Phone.key(it.number) == k }, verificationFailed)
+    }
+
+    /** [spamScore] for every number in [calls] at once: number as logged → score. One pass, so long lists stay fast. */
+    fun spamScores(calls: List<CallEntry>, contacts: List<Contact>): Map<String, Int> {
+        val known = contacts.flatMapTo(HashSet()) { c -> c.numbers.map(Phone::key) }.apply { remove("") }
+        val out = HashMap<String, Int>()
+        calls.groupBy { Phone.key(it.number) }.forEach { (k, mine) ->
+            mine.forEach { e -> out.getOrPut(e.number) { score(e.number, k in known, mine, false) } }
+        }
+        return out
+    }
+
+    /** [mine]: the calls with this number only. */
+    private fun score(number: String, isContact: Boolean, mine: List<CallEntry>, verificationFailed: Boolean): Int {
+        if (isContact || Emergency.neverSpam(number)) return 0
         var score = 10
         if (Phone.isSpam(number)) score += 60
         if (verificationFailed) score += 35
-        val mine = history.filter { Phone.key(it.number) == Phone.key(number) }
-        if (mine.count { it.type == CallLog.Calls.MISSED_TYPE || it.type == CallLog.Calls.REJECTED_TYPE } >= 3) score += 20
+        if (mine.count { it.missed || it.declined } >= 3) score += 20
         if (mine.size >= 2 && mine.all { it.durationSec < 15 }) score += 10
         if (mine.none { it.outgoing } && mine.size >= 4) score += 10
         val digits = number.filter { it.isDigit() }
@@ -220,7 +245,8 @@ object BitAi {
 /** Plain-language call-log questions without a model: "missed calls from mom yesterday". */
 object RuleParser {
     fun typeIds(word: String): List<Int> = when (word.lowercase()) {
-        "missed" -> listOf(CallLog.Calls.MISSED_TYPE, CallLog.Calls.REJECTED_TYPE)
+        "missed" -> listOf(CallLog.Calls.MISSED_TYPE)
+        "declined", "rejected" -> listOf(CallLog.Calls.REJECTED_TYPE)
         "incoming" -> listOf(CallLog.Calls.INCOMING_TYPE, CallLog.Calls.MISSED_TYPE, CallLog.Calls.REJECTED_TYPE)
         "outgoing" -> listOf(CallLog.Calls.OUTGOING_TYPE)
         else -> emptyList()
@@ -231,6 +257,7 @@ object RuleParser {
         val call = Regex("^(call|dial|ring)\\b").containsMatchIn(q)
         val types = when {
             "missed" in q -> typeIds("missed")
+            Regex("\\b(declined|rejected)\\b").containsMatchIn(q) -> typeIds("declined")
             Regex("\\b(i called|outgoing|did i call)\\b").containsMatchIn(q) -> typeIds("outgoing")
             Regex("\\b(called me|who called|incoming)\\b").containsMatchIn(q) -> typeIds("incoming")
             else -> emptyList()

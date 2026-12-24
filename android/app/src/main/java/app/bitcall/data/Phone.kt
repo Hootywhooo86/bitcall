@@ -2,11 +2,16 @@ package app.bitcall.data
 
 import android.Manifest
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.telecom.TelecomManager
 import android.telephony.PhoneNumberUtils
+import android.widget.Toast
+import app.bitcall.telecom.CallManager
 import java.util.Locale
 
 object Phone {
@@ -20,15 +25,43 @@ object Phone {
     }
 
     fun isSpam(number: String?): Boolean =
-        key(number).let { it.isNotEmpty() && it in Settings.now.spamNumbers }
+        !Emergency.neverSpam(number) && key(number).let { it.isNotEmpty() && it in Settings.now.spamNumbers }
 
-    fun call(context: Context, number: String) {
-        if (number.isBlank()) return
-        val dial = assisted(context, number)
-        val uri = if (number == "voicemail") Uri.fromParts("voicemail", "", null)
-        else Uri.fromParts("tel", dial, null)
-        if (context.checkSelfPermission(Manifest.permission.CALL_PHONE) != PackageManager.PERMISSION_GRANTED) return
-        context.getSystemService(TelecomManager::class.java).placeCall(uri, Bundle())
+    /**
+     * Places a call. Returns false only if nothing could be started (the user has been told why).
+     * Without the Phone permission the phone's own dialer opens with the number filled in.
+     */
+    fun call(context: Context, number: String, speaker: Boolean = false): Boolean {
+        if (number.isBlank()) return false
+        val voicemail = number == "voicemail"
+        val emergency = Emergency.isNumber(context, number)
+        val uri = if (voicemail) Uri.fromParts("voicemail", "", null)
+        else Uri.fromParts("tel", if (emergency) number else assisted(context, number), null)
+        if (emergency) Emergency.markCall(context)
+        if (speaker) CallManager.speakerOnConnect = true
+        // An emergency number is always tried: Android may allow it even without the permission.
+        if (emergency || context.checkSelfPermission(Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED) {
+            val placed = runCatching {
+                @Suppress("MissingPermission")
+                context.getSystemService(TelecomManager::class.java).placeCall(uri, Bundle())
+            }.isSuccess
+            if (placed) return true
+        }
+        CallManager.speakerOnConnect = false
+        val opened = runCatching {
+            // Bitcall answers ACTION_DIAL too, so name the phone's own dialer.
+            val system = context.getSystemService(TelecomManager::class.java).systemDialerPackage
+                ?.takeIf { it != context.packageName } ?: error("no system dialer")
+            context.startActivity(Intent(Intent.ACTION_DIAL, uri).setPackage(system).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.isSuccess
+        say(context, if (opened) "Bitcall can't call without the Phone permission. Tap call here instead."
+        else "Can't call. Allow the Phone permission for Bitcall in Android settings.")
+        return opened
+    }
+
+    private fun say(context: Context, text: String) {
+        val app = context.applicationContext
+        Handler(Looper.getMainLooper()).post { Toast.makeText(app, text, Toast.LENGTH_LONG).show() }
     }
 
     private val T9 = mapOf(

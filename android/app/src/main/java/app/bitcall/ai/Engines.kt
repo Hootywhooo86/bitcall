@@ -12,6 +12,7 @@ import kotlinx.coroutines.withContext
  * whichever ones this phone's CPU supports from the APK's native library folder.
  */
 object LlamaBridge {
+    /** The first read loads the native library (slow): use [ready] from the main thread. */
     val available: Boolean by lazy { runCatching { System.loadLibrary("bitcall_ai"); true }.getOrDefault(false) }
     @Volatile private var initialized = false
 
@@ -22,6 +23,9 @@ object LlamaBridge {
         }
         return true
     }
+
+    /** [available], without holding up the main thread. */
+    suspend fun ready(): Boolean = withContext(Dispatchers.IO) { available }
 
     external fun nativeInit(nativeLibDir: String)
     external fun nativeLoad(path: String, contextSize: Int, threads: Int): Long
@@ -48,8 +52,8 @@ class LlamaEngine(private val context: Context, private val path: String, privat
     private var handle = 0L
 
     override suspend fun generate(system: String, user: String, maxTokens: Int, temperature: Float): String? =
-        if (!LlamaBridge.init(context)) null else withContext(Dispatchers.Default) {
-            lock.withLock {
+        withContext(Dispatchers.Default) {
+            if (!LlamaBridge.init(context)) null else lock.withLock {
                 if (handle == 0L) handle = LlamaBridge.nativeLoad(path, contextSize, aiThreads)
                 if (handle == 0L) return@withLock null
                 // Keep prompts well inside the context window (~4 chars per token).

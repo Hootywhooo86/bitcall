@@ -3,6 +3,8 @@ package app.bitcall.assist
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 
 /** Tiny square-wave synth for 8-bit keypad blips and the chiptune ringtone. */
 object ChipSound {
@@ -12,7 +14,7 @@ object ChipSound {
     private val keyFreqs = doubleArrayOf(523.3, 587.3, 659.3, 784.0, 880.0, 1046.5, 1174.7, 1318.5, 1568.0, 1760.0, 440.0, 2093.0)
     private val blips = HashMap<Int, AudioTrack>()
 
-    private fun square(freq: Double, ms: Int, volume: Double = 0.25, duty: Double = 0.5): ShortArray {
+    internal fun square(freq: Double, ms: Int, volume: Double = 0.25, duty: Double = 0.5): ShortArray {
         val n = RATE * ms / 1000
         val period = RATE / freq
         val fadeOut = n / 5
@@ -25,7 +27,7 @@ object ChipSound {
         }
     }
 
-    private fun track(pcm: ShortArray, usage: Int, loop: Boolean = false): AudioTrack {
+    internal fun track(pcm: ShortArray, usage: Int, loop: Boolean = false): AudioTrack {
         val t = AudioTrack.Builder()
             .setAudioAttributes(AudioAttributes.Builder().setUsage(usage).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
             .setAudioFormat(AudioFormat.Builder().setSampleRate(RATE).setEncoding(AudioFormat.ENCODING_PCM_16BIT).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
@@ -55,17 +57,21 @@ object ChipSound {
         }
     }
 
+    private val waitingPcm by lazy { square(440.0, 120, 0.12) + ShortArray(RATE / 10) + square(440.0, 120, 0.12) }
+
     /** Two quiet beeps, played into the call audio, when a second call is waiting. */
     fun waitingBeep() {
         runCatching {
-            val pcm = (square(440.0, 120, 0.12).asList() + ShortArray(RATE / 10).asList() + square(440.0, 120, 0.12).asList()).toShortArray()
-            val t = track(pcm, AudioAttributes.USAGE_VOICE_COMMUNICATION)
+            val t = track(waitingPcm, AudioAttributes.USAGE_VOICE_COMMUNICATION)
             t.play()
             Thread { Thread.sleep(600); t.release() }.start()
         }
     }
 
-    /** Chiptune ringtones (Hz, ms; 0 = rest). Favorites can each get their own. */
+    /**
+     * Chiptune ringtones (Hz, ms; 0 = rest). Favorites can each get their own.
+     * Contacts remember a tune by its place in this list: only ever add at the end.
+     */
     val TUNES: List<Pair<String, List<Pair<Double, Int>>>> = listOf(
         "Classic" to listOf(
             784.0 to 120, 0.0 to 30, 784.0 to 120, 0.0 to 30, 1046.5 to 240, 0.0 to 60,
@@ -77,22 +83,67 @@ object ChipSound {
         "Boss Theme" to listOf(330.0 to 100, 330.0 to 100, 392.0 to 100, 330.0 to 100, 466.2 to 200, 440.0 to 200, 0.0 to 80, 330.0 to 100, 330.0 to 100, 587.3 to 300, 0.0 to 700),
         "Victory" to listOf(523.3 to 100, 659.3 to 100, 784.0 to 100, 1046.5 to 300, 0.0 to 60, 784.0 to 100, 1046.5 to 500, 0.0 to 700),
         "Lullaby" to listOf(659.3 to 300, 587.3 to 300, 523.3 to 300, 587.3 to 300, 659.3 to 300, 659.3 to 300, 659.3 to 500, 0.0 to 700),
+        // Slow, twinkling broken chords.
+        "Starlight" to listOf(
+            587.3 to 160, 880.0 to 160, 1174.7 to 160, 1480.0 to 320, 1174.7 to 160, 880.0 to 160, 0.0 to 60,
+            493.9 to 160, 740.0 to 160, 1174.7 to 160, 1318.5 to 320, 1174.7 to 160, 740.0 to 160, 0.0 to 60,
+            587.3 to 160, 880.0 to 160, 1174.7 to 480, 0.0 to 700,
+        ),
+        // Damp, sneaking bass steps with a drip at the end of each line.
+        "Sewer Run" to listOf(
+            196.0 to 110, 0.0 to 50, 196.0 to 110, 233.1 to 110, 0.0 to 50, 220.0 to 110, 185.0 to 220, 0.0 to 90, 1568.0 to 40, 0.0 to 130,
+            196.0 to 110, 0.0 to 50, 196.0 to 110, 277.2 to 110, 0.0 to 50, 261.6 to 110, 233.1 to 220, 0.0 to 90, 1318.5 to 40, 0.0 to 130,
+            293.7 to 110, 277.2 to 110, 233.1 to 110, 196.0 to 330, 0.0 to 600,
+        ),
+        // Bouncy brass: one more lap for the crowd.
+        "Victory Lap" to listOf(
+            587.3 to 100, 587.3 to 100, 740.0 to 100, 880.0 to 200, 740.0 to 100, 880.0 to 100, 1174.7 to 300, 0.0 to 60,
+            987.8 to 100, 987.8 to 100, 880.0 to 100, 740.0 to 200, 880.0 to 100, 740.0 to 100, 587.3 to 300, 0.0 to 60,
+            880.0 to 100, 987.8 to 100, 1108.7 to 100, 1174.7 to 400, 0.0 to 700,
+        ),
+        // Fast, low and out of breath.
+        "Final Boss" to listOf(
+            220.0 to 80, 220.0 to 80, 440.0 to 80, 220.0 to 80, 415.3 to 80, 220.0 to 80, 392.0 to 80, 349.2 to 160,
+            220.0 to 80, 220.0 to 80, 466.2 to 80, 220.0 to 80, 440.0 to 80, 220.0 to 80, 415.3 to 80, 329.6 to 160,
+            659.3 to 120, 622.3 to 120, 587.3 to 120, 554.4 to 120, 880.0 to 400, 0.0 to 600,
+        ),
     )
 
-    private fun tunePcm(tune: Int): ShortArray =
-        TUNES[Math.floorMod(tune, TUNES.size)].second.flatMap { (f, ms) ->
-            if (f == 0.0) ShortArray(RATE * ms / 1000).asList() else square(f, ms, 0.4, 0.25).asList()
-        }.toShortArray()
+    private val tunes = ConcurrentHashMap<Int, ShortArray>()
+
+    /** The sound data for a tune; worked out once, then remembered, so ringing starts at once. */
+    private fun tunePcm(tune: Int): ShortArray = tunes.getOrPut(Math.floorMod(tune, TUNES.size)) {
+        join(TUNES[Math.floorMod(tune, TUNES.size)].second.map { (f, ms) ->
+            if (f == 0.0) ShortArray(RATE * ms / 1000) else square(f, ms, 0.4, 0.25)
+        })
+    }
+
+    internal fun join(parts: List<ShortArray>): ShortArray {
+        val out = ShortArray(parts.sumOf { it.size })
+        var at = 0
+        parts.forEach { it.copyInto(out, at); at += it.size }
+        return out
+    }
 
     fun ringtoneTrack(usage: Int = AudioAttributes.USAGE_NOTIFICATION_RINGTONE, tune: Int = 0): AudioTrack =
         track(tunePcm(tune), usage, loop = true)
 
-    /** Plays a tune once (the contact screen's ▶ preview). */
+    private val player = Executors.newSingleThreadExecutor()
+    @Volatile private var previewing: AudioTrack? = null
+
+    /** Plays a tune once (the contact screen's ▶ preview); a new preview replaces the last one. */
     fun preview(tune: Int) {
-        runCatching {
-            val t = track(tunePcm(tune), AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
-            t.play()
-            Thread { Thread.sleep(3000); t.release() }.start()
+        player.execute {
+            stopPreview()
+            runCatching {
+                previewing = track(tunePcm(tune), AudioAttributes.USAGE_ASSISTANCE_SONIFICATION).also { it.play() }
+            }
         }
+    }
+
+    private fun stopPreview() {
+        previewing?.runCatching { stop() }
+        previewing?.release()
+        previewing = null
     }
 }

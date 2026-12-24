@@ -1,8 +1,10 @@
 package app.bitcall.data
 
+import android.Manifest
 import android.content.ContentProviderOperation
 import android.content.ContentValues
 import android.content.Context
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.ContactsContract
 import android.provider.ContactsContract.CommonDataKinds
@@ -34,12 +36,25 @@ data class ContactInfo(
     val notes: String?,
 )
 
+/** Asking "who is this number?" has three answers: "we couldn't look" must not be taken for "a stranger". */
+sealed interface ContactLookup {
+    data class Found(val contact: Contact) : ContactLookup
+    data object NotFound : ContactLookup
+    /** Contacts couldn't be read: [noPermission], or a slow or broken provider. */
+    data class Unavailable(val noPermission: Boolean) : ContactLookup
+
+    val contactOrNull: Contact? get() = (this as? Found)?.contact
+}
+
 object ContactsRepo {
     const val GOOGLE = "com.google"
 
-    suspend fun all(context: Context): List<Contact> = withContext(Dispatchers.IO) {
+    suspend fun all(context: Context): List<Contact> = allOrNull(context).orEmpty()
+
+    /** Every contact with a number, or null if contacts couldn't be read (so nothing gets wiped by mistake). */
+    suspend fun allOrNull(context: Context): List<Contact>? = withContext(Dispatchers.IO) {
         val byId = LinkedHashMap<Long, Contact>()
-        runCatching {
+        val read = runCatching {
             context.contentResolver.query(
                 CommonDataKinds.Phone.CONTENT_URI,
                 arrayOf(
@@ -64,13 +79,18 @@ object ContactsRepo {
                     }
                 }
             }
-        }
-        byId.values.toList()
+        }.getOrNull()
+        if (read == null) null else byId.values.toList()
     }
 
     /** Name for a number, via the PhoneLookup index. */
-    fun lookup(context: Context, number: String?): Contact? {
-        if (number.isNullOrBlank()) return null
+    fun lookup(context: Context, number: String?): Contact? = find(context, number).contactOrNull
+
+    /** Like [lookup], but says when contacts couldn't be read. Blocking: call off the main thread. */
+    fun find(context: Context, number: String?): ContactLookup {
+        if (number.isNullOrBlank()) return ContactLookup.NotFound
+        if (context.checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED)
+            return ContactLookup.Unavailable(noPermission = true)
         return runCatching {
             val uri = Uri.withAppendedPath(ContactsContract.PhoneLookup.CONTENT_FILTER_URI, Uri.encode(number))
             context.contentResolver.query(
@@ -86,10 +106,10 @@ object ContactsRepo {
                 // A number can sit in several contacts (duplicates, SIM copies). It's a ★ favorite
                 // if ANY of them is starred, and the starred one supplies the name and photo.
                 val rows = ArrayList<Contact>()
-                while (c.moveToNext()) rows += Contact(c.getLong(0), c.getString(1), listOf(number), c.getInt(2) == 1, c.getString(3))
-                pickForCaller(rows)
+                while (c.moveToNext()) rows += Contact(c.getLong(0), c.getString(1) ?: number, listOf(number), c.getInt(2) == 1, c.getString(3))
+                pickForCaller(rows)?.let { ContactLookup.Found(it) } ?: ContactLookup.NotFound
             }
-        }.getOrNull()
+        }.getOrNull() ?: ContactLookup.Unavailable(noPermission = false)
     }
 
     /** The contact to show for a caller among every contact holding the number: a starred one first. */
