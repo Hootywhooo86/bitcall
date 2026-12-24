@@ -20,6 +20,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 /**
  * Family AI: lets other 128bit apps borrow the model the user downloaded here, so a 4B model
@@ -49,18 +50,23 @@ class FamilyAiService : Service() {
     private fun handle(msg: Message) {
         if (msg.what != REQUEST) return
         val replyTo = msg.replyTo ?: return
-        val data = msg.data
-        val system = data.getString("system").orEmpty()
-        val user = data.getString("user").orEmpty()
-        val maxTokens = data.getInt("maxTokens", 200).coerceIn(1, 400)
-        val temperature = data.getFloat("temperature", 0.4f)
+        // Who's asking comes first: a stranger's message isn't even opened.
         val family = packageManager.checkSignatures(msg.sendingUid, Process.myUid()) == PackageManager.SIGNATURE_MATCH
-
-        val decision = FamilyAiPolicy.decide(family, Settings.now.aiMode, BitAi.familyModelReady(this), CallManager.primary != null)
-        if (decision != FamilyAiDecision.RUN) return reply(replyTo, null, decision.code)
+        if (!family) return reply(replyTo, null, FamilyAiDecision.NOT_FAMILY.code)
+        val data = msg.data
 
         scope.launch {
+            // Looking for the model loads a library and reads files: not on the main thread.
+            val decision = withContext(Dispatchers.IO) {
+                FamilyAiPolicy.decide(true, Settings.now.aiMode, BitAi.familyModelReady(this@FamilyAiService), CallManager.primary != null)
+            }
+            if (decision != FamilyAiDecision.RUN) { reply(replyTo, null, decision.code); return@launch }
             val text = runCatching {
+                // A damaged message throws while being read; it must not take the phone app down.
+                val system = data.getString("system").orEmpty()
+                val user = data.getString("user").orEmpty()
+                val maxTokens = data.getInt("maxTokens", 200).coerceIn(1, 400)
+                val temperature = data.getFloat("temperature", 0.4f)
                 oneAtATime.withLock { BitAi.generateForFamily(this@FamilyAiService, system, user, maxTokens, temperature) }
             }.getOrNull()
             reply(replyTo, text, if (text == null) "failed" else null)

@@ -15,14 +15,25 @@ import android.widget.RemoteViews
 import app.bitcall.R
 import app.bitcall.data.Contact
 import app.bitcall.data.ContactsRepo
+import app.bitcall.telecom.CallNumberActivity
 import app.bitcall.telecom.MissedCalls
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 /** Home-screen widget: your first four ★ favourites as pixel sprites. Tap one to call. */
 class FavoritesWidget : AppWidgetProvider() {
     override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
+        val app = context.applicationContext
+        val pending = goAsync() // reading contacts takes longer than a broadcast may hold up the main thread
+        io.launch { try { draw(app, manager, ids) } finally { pending?.finish() } }
+    }
+
+    private suspend fun draw(context: Context, manager: AppWidgetManager, ids: IntArray) {
         val faves = if (context.checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED)
-            runBlocking { ContactsRepo.all(context) }.filter { it.starred }.take(4) else emptyList()
+            (ContactsRepo.allOrNull(context) ?: return).filter { it.starred && it.primary.isNotEmpty() }.take(4) // can't read now: keep what's shown
+        else emptyList()
         val views = RemoteViews(context.packageName, R.layout.widget_favorites)
         val slots = listOf(R.id.slot0, R.id.slot1, R.id.slot2, R.id.slot3)
         val imgs = listOf(R.id.img0, R.id.img1, R.id.img2, R.id.img3)
@@ -43,6 +54,8 @@ class FavoritesWidget : AppWidgetProvider() {
     }
 
     companion object {
+        private val io = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
         /** Redraw every placed widget (called when favourites change). */
         fun refresh(context: Context) {
             val m = AppWidgetManager.getInstance(context)
@@ -64,12 +77,21 @@ object FavoriteShortcuts {
                 .setShortLabel(c.name.substringBefore(' '))
                 .setLongLabel("Call ${c.name}")
                 .setIcon(Icon.createWithBitmap(SpriteBitmaps.forContact(context, c, 144)))
-                .setIntent(
-                    Intent(context, MainActivity::class.java).setAction(MainActivity.ACTION_CALL_NUMBER)
-                        .putExtra(MainActivity.EXTRA_NUMBER, c.primary),
-                )
+                .setIntent(CallNumberActivity.intent(context, c.primary))
                 .build()
         }
         runCatching { sm.dynamicShortcuts = shortcuts }
+        runCatching { repairPinned(context, sm) }
+    }
+
+    /** Favourites pinned to the home screen by older versions called through the main screen, which no longer dials. */
+    private fun repairPinned(context: Context, sm: ShortcutManager) {
+        val old = sm.pinnedShortcuts.filter { it.id.startsWith("fav-") && it.intent?.component?.className == MainActivity::class.java.name }
+        val fixed = old.mapNotNull { s ->
+            val number = s.intent?.getStringExtra(MainActivity.EXTRA_NUMBER) ?: return@mapNotNull null
+            ShortcutInfo.Builder(context, s.id).setShortLabel(s.shortLabel ?: number)
+                .setIntent(CallNumberActivity.intent(context, number)).build()
+        }
+        if (fixed.isNotEmpty()) sm.updateShortcuts(fixed)
     }
 }

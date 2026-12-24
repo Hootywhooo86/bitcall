@@ -13,6 +13,7 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import app.bitcall.assist.ChipSound
 import app.bitcall.data.Settings
+import java.util.concurrent.Executors
 
 /**
  * How an incoming call sounds under the phone's Do Not Disturb. Phone DND mutes the ringtone
@@ -32,6 +33,36 @@ object RingPlan {
     }
 
     /**
+     * [decide], but using Android's own verdict on this very call when it gave one: [suppressed]
+     * false means DND lets the caller through (ring normally), true means it doesn't, null means
+     * Android didn't say. A possible emergency call-back is always heard.
+     */
+    fun plan(filter: Int, starred: Boolean, allowFavorites: Boolean, suppressed: Boolean?, emergency: Boolean): Int {
+        val off = filter == NotificationManager.INTERRUPTION_FILTER_ALL || filter == NotificationManager.INTERRUPTION_FILTER_UNKNOWN
+        return when {
+            off || suppressed == false -> RINGTONE
+            emergency || (starred && allowFavorites) -> ALARM
+            suppressed == true -> SILENT
+            else -> decide(filter, starred, allowFavorites)
+        }
+    }
+
+    /**
+     * Android 11 doesn't mark calls, so read the DND rules: does "priority only" stop this caller?
+     * [senders] is a NotificationManager.Policy.PRIORITY_SENDERS_ value.
+     */
+    fun policySuppresses(filter: Int, callsAllowed: Boolean, senders: Int, isContact: Boolean, starred: Boolean): Boolean? = when (filter) {
+        NotificationManager.INTERRUPTION_FILTER_PRIORITY -> !callsAllowed || when (senders) {
+            NotificationManager.Policy.PRIORITY_SENDERS_ANY -> false
+            NotificationManager.Policy.PRIORITY_SENDERS_CONTACTS -> !isContact
+            NotificationManager.Policy.PRIORITY_SENDERS_STARRED -> !starred
+            else -> true
+        }
+        NotificationManager.INTERRUPTION_FILTER_ALARMS, NotificationManager.INTERRUPTION_FILTER_NONE -> true
+        else -> null
+    }
+
+    /**
      * Whether the phone's ringer switch silences this ring. A favorite ringing through DND ignores
      * it, because DND itself can flip the ringer to silent; outside DND your switch always wins.
      */
@@ -47,31 +78,47 @@ object RingPlan {
     }
 }
 
-/** Bitcall rings itself (IN_CALL_SERVICE_RINGING) so it can play the chiptune ringtone. */
+/** Bitcall rings itself (IN_CALL_SERVICE_RINGING) so it can play the chiptune ringtone. Main thread only. */
 object Ringer {
+    /** What the DND rules need to know about the caller. */
+    data class Caller(
+        val starred: Boolean = false,
+        val isContact: Boolean = false,
+        val tune: Int? = null,
+        /** Android's own answer for this call (Call.EXTRA_IS_SUPPRESSED_BY_DO_NOT_DISTURB), if it gave one. */
+        val suppressed: Boolean? = null,
+        val emergency: Boolean = false,
+    )
+
     private var track: AudioTrack? = null
     private var ringtone: Ringtone? = null
     private var vibrator: Vibrator? = null
     private val main = Handler(Looper.getMainLooper())
-
-    /** A contact's own chiptune for the call that's ringing, if they have one. */
-    private var contactTune: Int? = null
+    /** Loading a ringtone reads files, so it happens here, not on the main thread. */
+    private val loader = Executors.newSingleThreadExecutor()
+    /** Goes up on every stop(), so a ringtone that finishes loading too late is thrown away. */
+    private var turn = 0
 
     fun start(context: Context, decision: CallPolicy.Decision, starred: Boolean, tune: Int? = null) {
+        start(context, decision, Caller(starred = starred, isContact = starred, tune = tune))
+    }
+
+    /** Rings if this call should be heard. Returns false when the call stays quiet. */
+    fun start(context: Context, decision: CallPolicy.Decision, caller: Caller): Boolean {
         stop()
-        contactTune = tune
         if (decision.silence || decision.reject) {
             CallTrace.note("not ringing: ${decision.reason ?: "silenced by bitcall"}")
-            return
+            return false
         }
         val audio = context.getSystemService(AudioManager::class.java)
-        val nm = context.getSystemService(NotificationManager::class.java)
-        val filter = nm.currentInterruptionFilter
-        val plan = RingPlan.decide(filter, starred, Settings.now.dndAllowFavorites)
-        CallTrace.note("phone DND ${RingPlan.filterName(filter)} · favorite=$starred · let favorites through=${Settings.now.dndAllowFavorites}")
+        val plan = planFor(context, caller)
+        CallTrace.note(
+            "phone DND ${RingPlan.filterName(filter(context))} · Android blocks this caller=${caller.suppressed ?: "not said"} · " +
+                "favorite=${caller.starred} · let favorites through=${Settings.now.dndAllowFavorites}",
+        )
         if (plan == RingPlan.SILENT) {
             CallTrace.note("not ringing: phone DND and not a ring-through favorite")
-            return
+            return false
         }
         val usage = if (plan == RingPlan.ALARM) AudioAttributes.USAGE_ALARM else AudioAttributes.USAGE_NOTIFICATION_RINGTONE
         val ringer = audio.ringerMode
@@ -81,7 +128,26 @@ object Ringer {
                 "volume ${audio.getStreamVolume(stream)}/${audio.getStreamMaxVolume(stream)}",
         )
         play(context, usage, vibrate = plan == RingPlan.ALARM || ringer != AudioManager.RINGER_MODE_SILENT,
-            sound = !RingPlan.ringerSilences(plan, ringer))
+            sound = !RingPlan.ringerSilences(plan, ringer), tune = caller.tune)
+        return true
+    }
+
+    private fun filter(context: Context) = context.getSystemService(NotificationManager::class.java).currentInterruptionFilter
+
+    /** RingPlan for [caller] right now; also used to keep the call-waiting beep quiet under DND. */
+    fun planFor(context: Context, caller: Caller): Int {
+        val nm = context.getSystemService(NotificationManager::class.java)
+        val filter = nm.currentInterruptionFilter
+        val suppressed = caller.suppressed ?: runCatching {
+            // Needs Do Not Disturb access; without it Bitcall's own simpler rule decides.
+            if (!nm.isNotificationPolicyAccessGranted) null else nm.notificationPolicy.let {
+                RingPlan.policySuppresses(
+                    filter, it.priorityCategories and NotificationManager.Policy.PRIORITY_CATEGORY_CALLS != 0,
+                    it.priorityCallSenders, caller.isContact, caller.starred,
+                )
+            }
+        }.getOrNull()
+        return RingPlan.plan(filter, caller.starred, Settings.now.dndAllowFavorites, suppressed, caller.emergency)
     }
 
     /** Settings → Ring-through check: rings like a ★ favorite would right now, for a few seconds. */
@@ -92,38 +158,57 @@ object Ringer {
         if (plan == RingPlan.SILENT) return "Silent: \"Let ★ favorites through\" is off."
         val usage = if (plan == RingPlan.ALARM) AudioAttributes.USAGE_ALARM else AudioAttributes.USAGE_NOTIFICATION_RINGTONE
         val audio = context.getSystemService(AudioManager::class.java)
-        val result = play(context, usage, vibrate = true, sound = !RingPlan.ringerSilences(plan, audio.ringerMode))
-        main.postDelayed({ stop() }, seconds * 1000L)
+        val result = play(context, usage, vibrate = plan == RingPlan.ALARM || audio.ringerMode != AudioManager.RINGER_MODE_SILENT,
+            sound = !RingPlan.ringerSilences(plan, audio.ringerMode), tune = null)
+        val mine = turn
+        main.postDelayed({ if (turn == mine) stop() }, seconds * 1000L)
         return result
     }
 
-    private fun play(context: Context, usage: Int, vibrate: Boolean, sound: Boolean): String {
+    private fun play(context: Context, usage: Int, vibrate: Boolean, sound: Boolean, tune: Int?): String {
+        val app = context.applicationContext
         val attrs = AudioAttributes.Builder().setUsage(usage).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build()
         if (vibrate) {
-            vibrator = context.getSystemService(Vibrator::class.java)?.also {
-                it.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 400, 200, 400, 1000), 0), attrs)
+            vibrator = app.getSystemService(Vibrator::class.java)?.also {
+                runCatching { it.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 400, 200, 400, 1000), 0), attrs) }
             }
         }
         if (!sound) {
-            CallTrace.note("vibrate only: phone ringer is set to ${ringerName(context.getSystemService(AudioManager::class.java).ringerMode)}")
-            return "Vibrate only: your phone's ringer switch is on vibrate/silent."
+            val mode = ringerName(app.getSystemService(AudioManager::class.java).ringerMode)
+            CallTrace.note("${if (vibrate) "vibrate only" else "no sound"}: phone ringer is set to $mode")
+            return "${if (vibrate) "Vibrate only" else "Silent"}: your phone's ringer switch is on $mode."
         }
-        if (!Settings.now.chipRingtone && contactTune == null) {
+        val mine = turn
+        val phoneTone = !Settings.now.chipRingtone && tune == null
+        loader.execute {
             // Your phone's own ringtone, played on the chosen sound (alarm through DND).
-            val r = runCatching {
-                RingtoneManager.getRingtone(context, RingtoneManager.getActualDefaultRingtoneUri(context, RingtoneManager.TYPE_RINGTONE))
-                    ?.apply { audioAttributes = attrs; isLooping = true; play() }
+            val r = if (!phoneTone) null else runCatching {
+                RingtoneManager.getRingtone(app, RingtoneManager.getActualDefaultRingtoneUri(app, RingtoneManager.TYPE_RINGTONE))
+                    ?.apply { audioAttributes = attrs; isLooping = true }
             }.getOrNull()
-            if (r != null) {
-                ringtone = r
-                CallTrace.note("playing your phone's ringtone")
-                return "Playing your phone's ringtone."
+            val t = if (r != null) null else chip(usage, tune)
+            main.post {
+                if (turn != mine) { t?.release(); return@post } // answered or silenced meanwhile
+                if (r != null) {
+                    ringtone = r
+                    runCatching { r.play() }
+                    if (r.isPlaying) { CallTrace.note("playing your phone's ringtone"); return@post }
+                    CallTrace.note("phone ringtone couldn't play, using the chiptune instead")
+                    ringtone = null
+                }
+                startTrack(t ?: chip(usage, tune))
             }
-            CallTrace.note("phone ringtone couldn't play, using the chiptune instead")
         }
-        track = runCatching { ChipSound.ringtoneTrack(usage, contactTune ?: 0).also { it.play() } }.getOrNull()
-        CallTrace.note(if (track != null) "playing the chiptune ringtone" else "no sound could play")
-        return if (track != null) "Playing the chiptune ringtone." else "No sound could play."
+        return if (phoneTone) "Playing your phone's ringtone." else "Playing the chiptune ringtone."
+    }
+
+    private fun chip(usage: Int, tune: Int?): AudioTrack? =
+        runCatching { ChipSound.ringtoneTrack(usage, tune ?: Settings.now.defaultTune) }.getOrNull()
+
+    private fun startTrack(t: AudioTrack?) {
+        track = t
+        val ok = t != null && runCatching { t.play() }.isSuccess
+        CallTrace.note(if (ok) "playing the chiptune ringtone" else "no sound could play")
     }
 
     private fun ringerName(m: Int) = when (m) {
@@ -133,10 +218,11 @@ object Ringer {
     }
 
     fun stop() {
-        main.removeCallbacksAndMessages(null)
-        track?.runCatching { stop(); release() }
+        turn++
+        track?.runCatching { stop() }
+        track?.release()
         track = null
-        ringtone?.stop()
+        ringtone?.runCatching { stop() }
         ringtone = null
         vibrator?.cancel()
         vibrator = null

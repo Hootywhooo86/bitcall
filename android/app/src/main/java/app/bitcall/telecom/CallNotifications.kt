@@ -8,6 +8,7 @@ import android.app.Person
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.telecom.Call
 import app.bitcall.R
 import app.bitcall.data.Phone
@@ -23,8 +24,20 @@ object CallNotifications {
     const val CH_RECORDER = "recorder"
     private const val ID_CALL = 1
     private const val ID_ASSIST = 2
+    const val ID_RECORDER = 7
+    /** Ringing calls get ids from here up, one each, so a second caller pops up as a new notification. */
+    private const val ID_RINGING = 1000
 
+    /** The app has just started, so no call is on screen yet: anything still showing is left over. */
+    private fun cancelStale(nm: NotificationManager) = runCatching {
+        nm.activeNotifications.map { it.id }
+            .filter { it == ID_CALL || it == ID_ASSIST || it == ID_RECORDER || it in ID_RINGING until ID_RINGING + 1000 }
+            .forEach(nm::cancel)
+    }
+
+    /** Called once, when the app starts. */
     fun createChannels(context: Context) {
+        cancelStale(context.getSystemService(NotificationManager::class.java))
         val nm = context.getSystemService(NotificationManager::class.java)
         nm.createNotificationChannels(listOf(
             // Bitcall plays its own ringtone, so the incoming channel itself is silent.
@@ -58,51 +71,91 @@ object CallNotifications {
         return CH_FAVORITE
     }
 
-    fun show(context: Context, ui: CallUi) {
-        val ringing = ui.state == Call.STATE_RINGING
-        val who = (if (ui.enemy) "👾 " else "") + (ui.name ?: Phone.pretty(ui.number))
-        val channel = when {
-            !ringing -> CH_ONGOING
-            ui.starred && Settings.now.dndAllowFavorites -> favoriteChannel(context)
-            else -> CH_INCOMING
+    private class Ringing(val id: Int, var channel: String)
+    private val ringing = LinkedHashMap<Call, Ringing>()
+    private var nextId = 0
+    /** What each id shows now, so an unchanged call isn't posted again (Android limits how often). */
+    private val shown = HashMap<Int, Any>()
+
+    /**
+     * Makes the notifications match the calls: one "ongoing" for [current], one for the [incoming]
+     * call. Main thread only.
+     */
+    fun sync(context: Context, current: CallUi?, incoming: CallUi?) {
+        val nm = context.getSystemService(NotificationManager::class.java)
+        ringing.keys.filter { it !== incoming?.call }.forEach { c -> ringing.remove(c)?.let { nm.cancel(it.id); shown.remove(it.id) } }
+        if (current == null) { nm.cancel(ID_CALL); shown.remove(ID_CALL) }
+        else post(nm, ID_CALL, look(current)) { ongoing(context, current) }
+        if (incoming == null) return
+        val channel = incomingChannel(context, incoming)
+        val r = ringing.getOrPut(incoming.call) { Ringing(ID_RINGING + nextId++ % 1000, channel) }
+        if (r.channel != channel) { // now known to be a favorite: post afresh so it may pass DND
+            nm.cancel(r.id); shown.remove(r.id); r.channel = channel
         }
-        val b = Notification.Builder(context, channel)
-            .setSmallIcon(R.drawable.ic_stat_call)
-            // Who's calling, so the phone's own DND rules ("starred contacts") can match the call too.
-            .addPerson(Person.Builder().setName(ui.name ?: ui.number).setUri("tel:" + ui.number).build())
-            .setContentTitle(who)
-            .setContentText(if (ringing) (if (ui.enemy) "Possible spam caller" else "Incoming call") else "Ongoing call")
-            .setCategory(Notification.CATEGORY_CALL)
-            .setOngoing(true)
-            .setContentIntent(openCallScreen(context))
-        if (ringing) {
-            b.setFullScreenIntent(openCallScreen(context), true)
-            val answerPi = PendingIntent.getActivity(
-                context, 2,
-                Intent(context, InCallActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra(InCallActivity.EXTRA_ANSWER, true),
-                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-            )
-            if (android.os.Build.VERSION.SDK_INT >= 31) {
-                // Android 12+ call style: caller's name big, red/green Decline and Answer buttons.
-                val person = Person.Builder().setName(who).setUri("tel:" + ui.number).setImportant(ui.starred).build()
-                b.setStyle(Notification.CallStyle.forIncomingCall(person, action(context, CallActionReceiver.DECLINE, 1), answerPi))
-                runCatching { context.getSystemService(NotificationManager::class.java).notify(ID_CALL, b.build()) }
-                    .onSuccess { return }
-                b.setStyle(null)
-            }
-            b.addAction(Notification.Action.Builder(null, "Decline", action(context, CallActionReceiver.DECLINE, 1)).build())
-            // Answer opens the call screen directly (Android 12+ blocks receiver→activity trampolines).
-            val answer = PendingIntent.getActivity(
-                context, 2,
-                Intent(context, InCallActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra(InCallActivity.EXTRA_ANSWER, true),
-                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-            )
-            b.addAction(Notification.Action.Builder(null, "Answer", answer).build())
+        post(nm, r.id, look(incoming)) { plain -> incoming(context, incoming, channel, callStyle = !plain) }
+    }
+
+    private fun look(ui: CallUi): Any = listOf(ui.name, ui.number, ui.starred, ui.state, ui.enemy, ui.connectTime)
+
+    private fun post(nm: NotificationManager, id: Int, look: Any, build: (plain: Boolean) -> Notification) {
+        if (shown[id] == look) return
+        runCatching { nm.notify(id, build(false)) }
+            .recoverCatching { nm.notify(id, build(true)) } // some phones refuse the call style
+            .onSuccess { shown[id] = look }
+    }
+
+    private fun incomingChannel(context: Context, ui: CallUi) =
+        if (ui.starred && Settings.now.dndAllowFavorites) favoriteChannel(context) else CH_INCOMING
+
+    /**
+     * True when Android won't open the call screen from the notification: notifications are off, the
+     * channel is off, or (Android 14+) full-screen notifications aren't allowed.
+     */
+    fun cannotOpenCallScreen(context: Context, ui: CallUi): Boolean {
+        val nm = context.getSystemService(NotificationManager::class.java)
+        if (!nm.areNotificationsEnabled()) return true
+        if (Build.VERSION.SDK_INT >= 34 && !nm.canUseFullScreenIntent()) return true
+        return nm.getNotificationChannel(incomingChannel(context, ui))?.importance == NotificationManager.IMPORTANCE_NONE
+    }
+
+    private fun who(ui: CallUi) = ui.name ?: Phone.pretty(ui.number)
+
+    private fun base(context: Context, ui: CallUi, channel: String) = Notification.Builder(context, channel)
+        .setSmallIcon(R.drawable.ic_stat_call)
+        // Who's calling, so the phone's own DND rules ("starred contacts") can match the call too.
+        .addPerson(Person.Builder().setName(ui.name ?: ui.number).setUri("tel:" + ui.number).build())
+        .setContentTitle(who(ui))
+        .setCategory(Notification.CATEGORY_CALL)
+        .setOngoing(true)
+        .setContentIntent(openCallScreen(context))
+
+    private fun ongoing(context: Context, ui: CallUi): Notification = base(context, ui, CH_ONGOING)
+        .setContentText(if (ui.state == Call.STATE_HOLDING) "On hold" else "Ongoing call")
+        .apply { if (ui.connectTime > 0) setUsesChronometer(true).setWhen(ui.connectTime) }
+        .addAction(Notification.Action.Builder(null, "Hang up", action(context, CallActionReceiver.HANGUP, 3)).build())
+        .build()
+
+    private fun incoming(context: Context, ui: CallUi, channel: String, callStyle: Boolean): Notification {
+        val b = base(context, ui, channel)
+            .setContentText(if (ui.enemy) "Possible spam caller" else "Incoming call")
+            .setOnlyAlertOnce(true) // later updates (a photo, a name) don't pop up again
+            .setFullScreenIntent(openCallScreen(context), true)
+        val decline = action(context, CallActionReceiver.DECLINE, 1)
+        // Answer opens the call screen directly (Android 12+ blocks receiver→activity trampolines).
+        val answer = PendingIntent.getActivity(
+            context, 2,
+            Intent(context, InCallActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra(InCallActivity.EXTRA_ANSWER, true),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        if (Build.VERSION.SDK_INT >= 31 && callStyle) {
+            // Android 12+ call style: caller's name big, red/green Decline and Answer buttons.
+            val person = Person.Builder().setName(who(ui)).setUri("tel:" + ui.number).setImportant(ui.starred).build()
+            b.setStyle(Notification.CallStyle.forIncomingCall(person, decline, answer))
         } else {
-            if (ui.connectTime > 0) b.setUsesChronometer(true).setWhen(ui.connectTime)
-            b.addAction(Notification.Action.Builder(null, "Hang up", action(context, CallActionReceiver.HANGUP, 3)).build())
+            b.addAction(Notification.Action.Builder(null, "Decline", decline).build())
+            b.addAction(Notification.Action.Builder(null, "Answer", answer).build())
         }
-        runCatching { context.getSystemService(NotificationManager::class.java).notify(ID_CALL, b.build()) }
+        return b.build()
     }
 
     fun humanOnLine(context: Context) {
@@ -117,7 +170,8 @@ object CallNotifications {
     }
 
     fun cancel(context: Context) {
-        context.getSystemService(NotificationManager::class.java).run { cancel(ID_CALL); cancel(ID_ASSIST) }
+        sync(context, null, null)
+        context.getSystemService(NotificationManager::class.java).cancel(ID_ASSIST)
     }
 }
 
@@ -129,7 +183,9 @@ class CallActionReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
         when (intent.action) {
-            DECLINE, HANGUP -> CallManager.hangup()
+            // Decline is for the call that's ringing, never for the one you're talking on.
+            DECLINE -> CallManager.declineRinging()
+            HANGUP -> CallManager.hangup()
         }
     }
 }

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Private or tied to this phone: call notes, game progress, the ring log, the saved API key (its
+     encryption key never leaves this phone) and the multi-gigabyte AI models. -->
+<full-backup-content>
+    <exclude domain="file" path="call_memos.json" />
+    <exclude domain="file" path="call_memos.json.new" />
+    <exclude domain="file" path="call_memos.json.bak" />
+    <exclude domain="file" path="corrupt" />
+    <exclude domain="file" path="game.json" />
+    <exclude domain="file" path="game.json.new" />
+    <exclude domain="file" path="game.json.bak" />
+    <exclude domain="sharedpref" path="bitcall.calltrace.xml" />
+    <exclude domain="sharedpref" path="bitcall.emergency.xml" />
+    <exclude domain="sharedpref" path="vault.xml" />
+    <exclude domain="external" path="models" />
+</full-backup-content>

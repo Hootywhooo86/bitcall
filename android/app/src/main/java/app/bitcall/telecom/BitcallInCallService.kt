@@ -24,24 +24,34 @@ class BitcallInCallService : InCallService() {
         CallManager.service = this
     }
 
+    // Telecom lets go when the last call is over, or when Bitcall stops being the phone app mid-call.
+    override fun onUnbind(intent: Intent?): Boolean {
+        CallManager.reset(this)
+        return super.onUnbind(intent)
+    }
+
     override fun onDestroy() {
-        CallManager.service = null
+        CallManager.reset(this)
         super.onDestroy()
     }
 
+    fun openCallScreen() {
+        runCatching { startActivity(Intent(this, InCallActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+    }
+
     override fun onCallAdded(call: Call) {
+        CallManager.service = this
         CallManager.add(this, call)
-        // Incoming calls surface through the full-screen notification; outgoing open the call screen directly.
-        if (call.state != Call.STATE_RINGING) {
-            startActivity(Intent(this, InCallActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        }
+        // Incoming calls surface through the full-screen notification (CallManager opens the screen
+        // itself if that isn't allowed); outgoing open the call screen directly.
+        if (call.state != Call.STATE_RINGING) openCallScreen()
     }
 
     override fun onCallRemoved(call: Call) = CallManager.remove(call)
 
     override fun onSilenceRinger() {
         CallTrace.note("Android asked bitcall to silence the ringer (volume key or system)")
-        Ringer.stop()
+        CallManager.silence()
     }
 
     // --- audio routing -----------------------------------------------------------------------
