@@ -221,9 +221,13 @@ fun rememberStep(fps: Int, running: Boolean = true): androidx.compose.runtime.In
     return step
 }
 
+/** Where Bit lives now: picked in Bit's wardrobe. */
+@Composable
+private fun chosenPlace(): Place = LocalBitSettings.current.scenePlace.let { id -> Place.entries.firstOrNull { it.name == id } ?: Place.CITY }
+
 /** The living backdrop. Fills its parent; the ground is at the bottom edge. */
 @Composable
-fun SceneBackdrop(modifier: Modifier = Modifier, place: Place = Place.CITY, towers: Int = 1, seed: Int = 3, alert: Boolean = false, time: TimeOfDay? = null) {
+fun SceneBackdrop(modifier: Modifier = Modifier, place: Place = chosenPlace(), towers: Int = 1, seed: Int = 3, alert: Boolean = false, time: TimeOfDay? = null) {
     BoxWithConstraints(modifier) {
         val density = LocalDensity.current
         val ap = with(density) { Math.round(2.dp.toPx()).coerceAtLeast(1) }

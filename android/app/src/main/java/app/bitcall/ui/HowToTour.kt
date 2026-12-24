@@ -61,9 +61,14 @@ private val STEPS = listOf(
         "car" to "Driving? The car button makes everything huge.",
     )),
     TourStep("WHEN IT RINGS", "I get a bit excited here.", "panic", listOf(
-        "arrow_up" to "Swipe the handset up to answer, down to decline.",
+        "arrow_up" to "Swipe the handset up to answer, down to decline. Or use the big buttons.",
         "speaker" to "AUDIO picks speaker, headphones or Bluetooth.",
-        "hourglass" to "HOLD FOR ME waits on hold so you don't have to.",
+        "hourglass" to "Notes, recording and HOLD FOR ME are under MORE.",
+    )),
+    TourStep("MY ROOM", "Bring snacks. And hats.", "wave", listOf(
+        "phone" to "Calls earn XP and coins. Three little quests a day.",
+        "trophy" to "Dress me up, move me to the moon, fill the trophy shelf.",
+        "palette" to "Not for you? Turn the game off in Settings, Theme.",
     )),
     TourStep("BONUS: AI HELPERS", "All optional. Off for now!", "idle", listOf(
         "brain" to "On this phone: private voicemail summaries and tidy notes.",
@@ -72,7 +77,7 @@ private val STEPS = listOf(
     ), ai = true),
 )
 
-/** First-run tour: Bit shows five short things. SKIP is always on screen, and so are the buttons. */
+/** First-run tour: Bit shows a few short things. SKIP is always on screen, and so are the buttons. */
 @Composable
 fun HowToTour(onOpenAi: (cloud: Boolean) -> Unit) {
     val p = LocalPalette.current

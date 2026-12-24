@@ -190,14 +190,6 @@ private enum class Panel { NONE, KEYPAD, NOTES, CUE, REPLY, AUDIO }
 
 private val DIALING = setOf(Call.STATE_DIALING, Call.STATE_CONNECTING, Call.STATE_NEW, Call.STATE_SELECT_PHONE_ACCOUNT, Call.STATE_PULLING_CALL)
 
-/** XP for a finished call, or null when it was too short to count. (The game's own rule replaces this.) */
-private fun callXp(seconds: Long): Int? = when {
-    seconds >= 20 * 60 -> 25
-    seconds >= 5 * 60 -> 15
-    seconds >= 20 -> 10
-    else -> null
-}
-
 /** How a call ended, in plain words. [declined] = the Decline button on this screen was used. */
 internal fun callResult(ui: CallUi, declined: Boolean): CallResult {
     val cause = ui.call.details?.disconnectCause?.code
@@ -271,7 +263,9 @@ internal fun InCallScreen(ui: CallUi, calls: List<CallUi>, onEarMode: (Boolean) 
         // The next call on this screen starts with a clean deck.
         SideEffect { picked = Panel.NONE; more = false; typed = "" }
         val secs = remember { if (ui.connectTime > 0) (System.currentTimeMillis() - ui.connectTime) / 1000 else 0L }
-        CallOverScreen(nameOf(ui), ui.photoUri, ui.enemy, callResult(ui, declined === ui.call), secs, callXp(secs), onClose)
+        val game = LocalBitSettings.current.gameOn
+        val xp = remember(ui.call) { if (game && !ui.enemy) app.bitcall.game.callXp(secs, ui.number) else null }
+        CallOverScreen(nameOf(ui), ui.photoUri, ui.enemy, callResult(ui, declined === ui.call), secs, xp, onClose)
         return
     }
     BackHandler(enabled = panel != Panel.NONE || more) { if (panel != Panel.NONE) picked = Panel.NONE else more = false }

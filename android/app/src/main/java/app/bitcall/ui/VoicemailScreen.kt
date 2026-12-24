@@ -38,14 +38,12 @@ import app.bitcall.data.ContactsRepo
 import app.bitcall.data.Phone
 import app.bitcall.data.VoicemailEntry
 import app.bitcall.data.VoicemailRepo
+import app.bitcall.game.GameStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-
-/** Called the first time each voicemail is played. The game layer listens here; it does nothing by default. */
-var onPlayed: () -> Unit = {}
 
 private const val READ_VOICEMAIL = "com.android.voicemail.permission.READ_VOICEMAIL"
 
@@ -107,7 +105,7 @@ fun VoicemailScreen() {
                 items(l.items, key = { it.id }) { v ->
                     VoicemailCard(v, l.names[v.id], heard = v.read || v.id.toString() in l.heard) {
                         scope.launch {
-                            if (withContext(Dispatchers.IO) { Heard.add(app, v.id) }) onPlayed()
+                            if (withContext(Dispatchers.IO) { Heard.add(app, v.id) }) GameStore.event("voicemail_played:${v.id}")
                             loaded?.let { loaded = Loaded(it.access, it.items, it.heard + v.id.toString(), it.names) }
                         }
                     }

@@ -79,6 +79,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.bitcall.ai.BitAi
 import app.bitcall.data.Blocklist
 import app.bitcall.data.CallEntry
+import app.bitcall.game.GameStore
 import app.bitcall.data.CallMemo
 import app.bitcall.data.Contact
 import app.bitcall.data.NotesStore
@@ -166,10 +167,14 @@ fun memoFor(e: CallEntry): CallMemo =
     NotesStore.match(e.number, e.date) ?: CallMemo("log-${e.date}", e.number, e.name, e.date)
 
 /** Text a number; says so if no app can. */
-fun textNumber(context: Context, number: String) = safeStart(context, Intent(Intent.ACTION_SENDTO, Uri.fromParts("smsto", number, null)))
+fun textNumber(context: Context, number: String): Boolean {
+    GameStore.event("text:${Phone.key(number)}")
+    return safeStart(context, Intent(Intent.ACTION_SENDTO, Uri.fromParts("smsto", number, null)))
+}
 
 fun blockNumbers(context: Context, numbers: List<String>, onChanged: () -> Unit) = RecentJobs.io(context, onChanged) {
     val app = context.applicationContext
+    numbers.forEach { GameStore.event("block:${Phone.key(it)}") }
     if (numbers.isNotEmpty() && numbers.map { Blocklist.block(app, it) }.all { it }) "Blocked. Undo it in Settings, Blocked numbers."
     else "Couldn't block. Bitcall must be your phone app."
 }
@@ -606,6 +611,7 @@ private fun RecentDetails(
             if (known) {
                 BigChip("⏰ REMIND ME IN 1 HOUR") {
                     app.bitcall.telecom.ReminderReceiver.schedule(context, e.number, who, 60)
+                    GameStore.event("remind:${Phone.key(e.number)}")
                     toast(context, "I'll remind you to call back in an hour.")
                 }
                 // Reverse lookup: search the web for who owns this number.

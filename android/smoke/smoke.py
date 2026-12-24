@@ -110,6 +110,10 @@ def anrs():
 def home():
     sh(f"am start -n {PKG}/.ui.MainActivity")
     time.sleep(2)
+    for _ in range(3):  # leave any page that was left open
+        if find("^KEYPAD$"):
+            return
+        back()
 
 
 def add_contact(i, name, number, star):
@@ -172,12 +176,12 @@ def use():
     ok("Back from Settings returns home", find(r"^KEYPAD$") and PKG in focus(), focus())
     tap("^RECENTS$"); back()
     ok("Back from another tab stays in the app", PKG in focus(), focus())
-    tap("^PEOPLE$"); tap(r"^Bit$") or (tap("^KEYPAD$") and tap(r"^Bit$"))
+    tap("^KEYPAD$"); shot("home"); tap(r"^Bit$", 2)
     ok("Bit's Room opens", find(r"^WARDROBE$")); shot("room")
     for t in ("WARDROBE", "TROPHIES", "YEAR"):
         ok(f"room {t}", tap(f"^{t}$")); shot("room-" + t.lower())
-    home()
-    sh("cmd statusbar collapse")
+    back(); back()
+    ok("Back leaves the room", find("^KEYPAD$") and PKG in focus(), focus())
     home()
 
     # rotate: does it lose your place?

@@ -50,7 +50,7 @@ cmake --build /tmp/aibuild --target bitcall_ai_test
 ```
 
 Code map: `data/` (contacts, call log, settings, notes, voicemail) · `telecom/` (InCallService, screening, ringer,
-recorder, notifications) · `assist/` (Hold for Me, Magic Cue, transcriber, 8-bit synth) · `ai/` (opt-in on-device AI)
+recorder, notifications) · `game/` (Bit's quests, coins and trophies) · `assist/` (Hold for Me, Magic Cue, transcriber, 8-bit synth) · `ai/` (opt-in on-device AI)
 · `ui/` (Compose screens).
 
 ## Family AI (for other 128bit apps)

@@ -270,7 +270,7 @@ private fun Style(name: String) {
     SectionTitle("Ringtone")
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         BigChip("🔔 Normal", tune == null) { pick(null) }
-        ChipSound.TUNES.forEachIndexed { i, (label, _) -> BigChip("♪ $label", tune == i) { pick(i) } }
+        unlockedTunes(tune).forEach { i -> val label = ChipSound.TUNES[i].first; BigChip("♪ $label", tune == i) { pick(i) } }
     }
     SectionTitle("Colour")
     SwatchGrid(s.contactColors[name], none = "AUTO") { c ->

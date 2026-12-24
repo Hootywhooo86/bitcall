@@ -177,32 +177,6 @@ fun StarToggle(starred: Boolean, sizeSp: Int, onToggle: () -> Unit) {
     }
 }
 
-/** A trophy that drops in from the top with a chime, one at a time. Tap to dismiss. */
-@Composable
-fun BoxScope.AchievementToast(queue: List<String>, heading: String = "TROPHY UNLOCKED", onShown: (String) -> Unit) {
-    val p = LocalPalette.current
-    val current = queue.firstOrNull() ?: return
-    val y = remember(current) { Animatable(-160f) }
-    LaunchedEffect(current) {
-        if (app.bitcall.data.Settings.now.keySounds) app.bitcall.assist.ChipSound.powerUp()
-        y.animateTo(0f, spring(dampingRatio = 0.55f))
-        delay(2600)
-        y.animateTo(-160f, tween(220))
-        onShown(current)
-    }
-    Box(Modifier.align(Alignment.TopCenter).padding(top = 12.dp, start = 16.dp, end = 16.dp).offset { IntOffset(0, y.value.dp.roundToPx()) }) {
-        Card(Modifier.fillMaxWidth().clickable { onShown(current) }) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                PixelIcon("trophy", size = 64.dp)
-                Column {
-                    Text(heading, style = px(8, p.accent))
-                    Text(current, style = px(12, p.text))
-                }
-            }
-        }
-    }
-}
-
 /** Red count tile. It hops now and then until it's been looked at. */
 @Composable
 fun WobbleBadge(count: Int, modifier: Modifier = Modifier) {

@@ -9,7 +9,6 @@ import android.provider.CallLog
 import android.content.ContentValues
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlin.math.sqrt
 
 data class CallEntry(
     val id: Long,
@@ -24,18 +23,6 @@ data class CallEntry(
     val declined get() = type == CallLog.Calls.REJECTED_TYPE
     val outgoing get() = type == CallLog.Calls.OUTGOING_TYPE
 }
-
-data class CallStats(
-    val xp: Int,
-    val level: Int,
-    val levelProgress: Float,
-    val made: Int,
-    val answered: Int,
-    val missed: Int,
-    val talkMinutes: Long,
-    val streakDays: Int,
-    val badges: List<String>,
-)
 
 object CallLogRepo {
     private val COLUMNS = arrayOf(
@@ -77,33 +64,6 @@ object CallLogRepo {
 
     fun delete(context: Context, id: Long) {
         runCatching { context.contentResolver.delete(CallLog.Calls.CONTENT_URI, "${CallLog.Calls._ID}=?", arrayOf(id.toString())) }
-    }
-
-    /** XP: 10 per call made, 5 per call answered, 2 per minute talked. */
-    fun stats(calls: List<CallEntry>): CallStats {
-        val made = calls.count { it.outgoing }
-        val answered = calls.count { it.type == CallLog.Calls.INCOMING_TYPE && it.durationSec > 0 }
-        val missed = calls.count { it.missed }
-        val minutes = calls.sumOf { it.durationSec } / 60
-        val xp = (made * 10 + answered * 5 + minutes * 2).toInt()
-        val levelF = sqrt(xp / 50.0)
-        val level = levelF.toInt() + 1
-        val day = 86_400_000L
-        val days = calls.filter { it.outgoing }.map { it.date / day }.distinct().sortedDescending()
-        var streak = 0
-        var expect = System.currentTimeMillis() / day
-        for (d in days) {
-            if (d == expect || (streak == 0 && d == expect - 1)) { streak++; expect = d - 1 } else if (d < expect) break
-        }
-        val badges = buildList {
-            if (made >= 1) add("👾 FIRST DIAL")
-            if (made >= 100) add("🕹 100 CALLS")
-            if (minutes >= 60) add("⏱ 1 HOUR TALKER")
-            if (minutes >= 600) add("🏆 MARATHON")
-            if (streak >= 7) add("🔥 7-DAY STREAK")
-            if (calls.any { it.durationSec >= 3600 }) add("🐉 BOSS CALL (1H+)")
-        }
-        return CallStats(xp, level, (levelF - levelF.toInt()).toFloat(), made, answered, missed, minutes, streak, badges)
     }
 }
 

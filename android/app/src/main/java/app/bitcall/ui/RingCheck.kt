@@ -122,7 +122,7 @@ fun RingThroughCheck() {
             }
         }
 
-        Row { BigChip("🔔 TEST RING (5 SEC)", color = p.good) { testResult = Ringer.test(context) } }
+        Row { BigChip("🔔 TEST RING (5 SEC)", color = p.good) { testResult = Ringer.test(context); app.bitcall.game.GameStore.event("ring_check_done") } }
         testResult?.let { Text("$it That's how a favourite rings right now.", style = px(9, p.text)) }
 
         Text("CHECK SOMEONE'S NUMBER", style = px(9, p.accent), modifier = Modifier.padding(top = 10.dp))

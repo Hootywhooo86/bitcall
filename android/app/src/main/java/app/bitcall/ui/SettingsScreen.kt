@@ -82,6 +82,7 @@ import app.bitcall.data.Blocklist
 import app.bitcall.data.NotesStore
 import app.bitcall.data.Phone
 import app.bitcall.data.Settings
+import app.bitcall.game.GameStore
 import app.bitcall.telecom.RecorderService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -384,6 +385,15 @@ private fun BlockedPanel(onChanged: () -> Unit) {
     }
 }
 
+/** The first six tunes are free; the rest are sold in Bit's Room (or free if the game is off). [keep] is always offered. */
+@Composable
+internal fun unlockedTunes(keep: Int?): List<Int> {
+    val save by GameStore.state.collectAsState()
+    val game = LocalBitSettings.current.gameOn
+    val sold = app.bitcall.game.SHOP.filter { it.type == app.bitcall.game.ItemType.TUNE }.associate { it.ref.toIntOrNull() to it.id }
+    return ChipSound.TUNES.indices.filter { i -> !game || i == keep || sold[i].let { it == null || it in save.owned } }
+}
+
 /* --- sounds ------------------------------------------------------------------------------ */
 
 @Composable
@@ -399,7 +409,7 @@ private fun SoundsPanel() {
     if (s.chipRingtone) {
         Label("RINGTONE")
         Chips {
-            ChipSound.TUNES.forEachIndexed { i, (label, _) -> BigChip("♪ $label", i == s.defaultTune) { Settings.update { it.copy(defaultTune = i) }; chip(i) } }
+            unlockedTunes(s.defaultTune).forEach { i -> val label = ChipSound.TUNES[i].first; BigChip("♪ $label", i == s.defaultTune) { Settings.update { it.copy(defaultTune = i) }; chip(i) } }
         }
     }
     Chips {
@@ -510,6 +520,8 @@ private fun ThemeEditor() {
         }
     }
     Toggle("Old TV lines", "Faint lines and stars on dark palettes", s.crt) { b, v -> b.copy(crt = v) }
+
+    Toggle("Bit's game", "Quests, coins and trophies for the calls you make. Off hides all of it", s.gameOn) { b, v -> b.copy(gameOn = v) }
 
     Label("KEY COLOURS")
     Info("Tap a key, then pick its colour.")
@@ -732,11 +744,17 @@ private fun PrivacyPanel(onChanged: () -> Unit) {
     Chips {
         BigChip("📤 EXPORT CONTACTS") { exportContacts(context) }
         BigChip("🗑 DELETE NOTES", enabled = memos.isNotEmpty()) { confirm = "notes" }
+        BigChip("🔄 RESET GAME") { confirm = "game" }
         BigChip("🗑 DELETE AI MODELS", enabled = (modelBytes ?: 0L) > 0) { confirm = "models" }
     }
     confirm?.let { what ->
+        if (what == "game") PixelDialog("Start Bit's game over?", { confirm = null }, icon = "trash", confirm = "START OVER", danger = true, onConfirm = {
+            confirm = null
+            GameStore.reset()
+            toast(context, "Back to level 1.")
+        }) { Text("Your level, coins, trophies and wardrobe are removed for good.", style = px(10, p.text)) }
         val notes = what == "notes"
-        PixelDialog(if (notes) "Delete all notes?" else "Delete AI models?", { confirm = null }, icon = "trash", confirm = "DELETE", danger = true, onConfirm = {
+        if (what != "game")         PixelDialog(if (notes) "Delete all notes?" else "Delete AI models?", { confirm = null }, icon = "trash", confirm = "DELETE", danger = true, onConfirm = {
             confirm = null
             RecentJobs.io(context, then = { refresh++; onChanged() }) {
                 if (notes) { NotesStore.clear(); "Notes deleted." }

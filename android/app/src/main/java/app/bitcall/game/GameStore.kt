@@ -80,6 +80,7 @@ object GameStore {
                 runCatching { Outfits.init(app) }
                 file = SaveFile(app.filesDir)
                 _state.value = file!!.load()
+                @Suppress("MissingPermission") // refused = we just don't know the voicemail number
                 ignored = runCatching { setOf(Phone.key(app.getSystemService(TelephonyManager::class.java).voiceMailNumber)) }
                     .getOrDefault(emptySet()).filterTo(HashSet()) { it.isNotEmpty() }
                 _ready.value = true

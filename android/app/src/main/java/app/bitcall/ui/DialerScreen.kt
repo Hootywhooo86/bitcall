@@ -54,6 +54,9 @@ import app.bitcall.assist.ChipSound
 import app.bitcall.data.CallLogRepo
 import app.bitcall.data.Contact
 import app.bitcall.data.Phone
+import app.bitcall.game.GameStore
+import app.bitcall.game.levelFor
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.bitcall.data.Settings
 import kotlinx.coroutines.launch
 
@@ -143,8 +146,10 @@ private fun World(
                     if (missed == 1) "1 missed call!" else "$missed missed calls!",
                     Modifier.offset(x = 72.dp).clickable(role = Role.Button, onClick = onOpenRecents),
                 )
-                BitSprite(mood, Modifier.clickable(role = Role.Button, onClickLabel = "Visit Bit", onClick = onOpenRoom).semantics { contentDescription = "Bit" }, size = 96.dp)
+                if (s.gameOn) DressedBit(mood, Modifier.clickable(role = Role.Button, onClickLabel = "Visit Bit", onClick = onOpenRoom).semantics { contentDescription = "Bit" }, size = 144.dp)
+                else BitSprite(mood, size = 96.dp)
             }
+            if (banner == null && s.gameOn) RoomSign(Modifier.align(Alignment.BottomEnd).padding(10.dp), onOpenRoom)
         }
         Column(Modifier.fillMaxSize().statusBarsPadding()) {
             topBar()
@@ -165,6 +170,23 @@ private fun World(
                         PixelIcon("phone")
                     }
                 }
+            }
+        }
+    }
+}
+
+/** The way into Bit's Room: your level, and how many of today's quests are done. */
+@Composable
+private fun RoomSign(modifier: Modifier, onOpen: () -> Unit) {
+    val p = LocalPalette.current
+    val save by GameStore.state.collectAsStateWithLifecycle()
+    val quests = save.day?.quests.orEmpty()
+    PixelButton(p.surface2, modifier, onClick = onOpen) {
+        Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            RoomIcon("house", label = "Bit's Room")
+            Column {
+                Text("LV ${levelFor(save.xp)}", style = px(11, p.text))
+                if (quests.isNotEmpty()) Text("${quests.count { it.done }}/${quests.size} DONE", style = px(8, p.dim))
             }
         }
     }

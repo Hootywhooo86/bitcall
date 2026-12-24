@@ -65,12 +65,6 @@ class LogicTest {
         assertFalse(HoldDetector.isHuman("your call is important to us please continue to hold"))
         assertTrue(HoldDetector.isHuman("hi thanks for holding my name is Sam"))
     }
-
-    @Test fun nudgesFavoritesNotCalledRecently() {
-        val old = System.currentTimeMillis() - 22L * 86_400_000
-        val calls = listOf(CallEntry(1, "5559990000", "Grandma Rose", CallLog.Calls.OUTGOING_TYPE, old, 120))
-        assertEquals(listOf("You haven't called Grandma in 3 weeks."), BitAi.nudges(contacts, calls))
-    }
 }
 
 class AudioRouteTest {

@@ -37,6 +37,15 @@
   "why they're calling" hint on incoming calls
 - Fold / tablet two-pane layout; 48–64 px adaptive-palette pixel-art photos; new pixel-art app icon
 
+## ✅ In 0.4 ("Signal Hill")
+- New pixel-art look: one hand-drawn sprite set, a painted world that follows the time of day, calmer motion
+- Navigation rebuilt: Back, rotation and unfolding keep your place; a RETURN TO CALL bar on every screen
+- Call screen rebuilt: END / ANSWER / DECLINE always on screen, extras under MORE, works sideways and on small screens
+- Calling fixes: turning down a second call never drops the first, it rings on after the first call ends, other apps
+  can't make Bitcall dial, emergency call-backs are never silenced, recording stops itself safely
+- Bit's Room: daily quests, coins, wardrobe, 24 trophies, places, extra tunes, your year in calls (can be turned off)
+- `android/smoke/smoke.py`: every change is driven on Android 11 and 15 emulators with simulated calls
+
 ## 🔜 Next
 1. Stream tokens to the screen as they're generated; GPU (Vulkan/OpenCL) backend for faster 4B answers.
 2. **Home-screen favorites widget.**

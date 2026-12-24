@@ -224,22 +224,6 @@ object BitAi {
         if (number.isBlank()) score += 20
         return score.coerceIn(0, 100)
     }
-
-    // --- Relationship nudges -----------------------------------------------------------------
-
-    fun nudges(contacts: List<Contact>, calls: List<CallEntry>, days: Int = 21): List<String> {
-        val now = System.currentTimeMillis()
-        return contacts.filter { it.starred }.mapNotNull { c ->
-            val keys = c.numbers.map(Phone::key).toSet()
-            val last = calls.firstOrNull { Phone.key(it.number) in keys && it.durationSec > 0 }?.date
-            val since = last?.let { ((now - it) / 86_400_000L).toInt() }
-            when {
-                since == null -> null // no history in the log window; don't nag
-                since >= days -> "You haven't called ${c.name.substringBefore(' ')} in ${if (since >= 14) "${since / 7} weeks" else "$since days"}."
-                else -> null
-            }
-        }.take(3)
-    }
 }
 
 /** Plain-language call-log questions without a model: "missed calls from mom yesterday". */

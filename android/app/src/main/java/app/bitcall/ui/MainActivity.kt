@@ -66,6 +66,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import app.bitcall.game.GameStore
 
 class MainActivity : ComponentActivity() {
     /** Number handed to us by a tel: link or ACTION_DIAL. */
@@ -182,7 +185,15 @@ fun Home(activity: MainActivity, incomingDial: MutableStateFlow<String?>) {
         onDispose { lifecycle.removeObserver(obs) }
     }
     LaunchedEffect(refresh) { calls = CallLogRepo.recent(context) }
-    LaunchedEffect(refresh) { contacts = ContactsRepo.all(context) }
+    val inCall by remember { CallManager.calls.map { it.isNotEmpty() }.distinctUntilChanged() }.collectAsStateWithLifecycle(false)
+    val gameReady by GameStore.ready.collectAsStateWithLifecycle()
+    LaunchedEffect(refresh, inCall, gameReady) {
+        contacts = ContactsRepo.all(context)
+        // The game counts new calls once the phone is quiet; the call log gets its line a moment after hanging up.
+        if (!s.gameOn || inCall || !gameReady) return@LaunchedEffect
+        delay(800)
+        GameStore.sync(context, CallLogRepo.since(context, GameStore.syncSince), contacts)
+    }
     // Launcher shortcuts and the home-screen widget only change when your favourites do.
     val starred = remember(contacts) { contacts.filter { it.starred } }
     LaunchedEffect(starred, s.contactColors, s.palette) {
@@ -214,6 +225,7 @@ fun Home(activity: MainActivity, incomingDial: MutableStateFlow<String?>) {
     val newMissed = remember(calls, recentsSeen) { calls.count { it.missed && it.date > recentsSeen } }
     LaunchedEffect(tab, onTop, calls) {
         if (tab == Tab.RECENTS && !onTop) {
+            GameStore.event("recents_opened")
             withContext(Dispatchers.IO) { app.bitcall.telecom.MissedCalls.cancel(context) }
             recentsSeen = System.currentTimeMillis()
             seenPrefs.edit().putLong("recents", recentsSeen).apply()
@@ -224,7 +236,7 @@ fun Home(activity: MainActivity, incomingDial: MutableStateFlow<String?>) {
     val overSky = !onTop && !s.drivingMode && (tab == Tab.KEYPAD || wide)
     LaunchedEffect(overSky, p.dark, page) {
         val bars = androidx.core.view.WindowCompat.getInsetsController(activity.window, activity.window.decorView)
-        bars.isAppearanceLightStatusBars = !p.dark && !overSky && page != ROOM
+        bars.isAppearanceLightStatusBars = !p.dark && !overSky
         bars.isAppearanceLightNavigationBars = !p.dark
     }
 
@@ -278,7 +290,7 @@ fun Home(activity: MainActivity, incomingDial: MutableStateFlow<String?>) {
                     page == SETTINGS -> Box(inset.navigationBarsPadding()) {
                         SettingsScreen(onBack = { page = null; settingsSection = null }, onChanged = { refresh++ }, initial = settingsSection)
                     }
-                    page == ROOM -> RoomScreen(
+                    page == ROOM && s.gameOn -> Box(inset.navigationBarsPadding()) { RoomScreen(
                         contacts, calls, onBack = { page = null }, onOpenContact = { page = null; details = it },
                         onAction = { where ->
                             when (where) {
@@ -286,12 +298,13 @@ fun Home(activity: MainActivity, incomingDial: MutableStateFlow<String?>) {
                                 "voicemail" -> go(Tab.VOICEMAIL)
                                 "people" -> go(Tab.CONTACTS)
                                 "keypad" -> go(Tab.KEYPAD)
-                                "settings:look" -> openSettings(Section.THEME)
+                                "settings:speed" -> openSettings(Section.SPEED)
+                                "settings:sounds" -> openSettings(Section.SOUNDS)
                                 "settings:ringcheck" -> openSettings(Section.DND)
                                 else -> openSettings()
                             }
                         },
-                    )
+                    ) }
                     details != null -> Box(inset.navigationBarsPadding()) {
                         androidx.compose.runtime.key(details) {
                             ContactDetailsScreen(details!!, calls, onBack = { details = null }, onChanged = { refresh++ })
@@ -315,6 +328,8 @@ fun Home(activity: MainActivity, incomingDial: MutableStateFlow<String?>) {
                 }
             }
         }
+        // Level-ups, trophies and finished quests; never while a call needs you.
+        if (s.gameOn && s.tourSeen && liveCalls.isEmpty() && !s.drivingMode) GameCelebration()
         // First-run how-to tour (replay from Settings → How-to tour).
         if (!s.tourSeen && !onTop && liveCalls.isEmpty()) HowToTour { cloud -> openSettings(if (cloud) Section.CLOUD else Section.AI) }
     }

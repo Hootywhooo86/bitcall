@@ -317,7 +317,7 @@ fun CallOverScreen(name: String, photoUri: String?, enemy: Boolean, result: Call
                     val who: @Composable () -> Unit = {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
                             PixelAvatar(name, photoUri, if (short) 72.dp else 104.dp, enemy, animate = false)
-                            BitSprite(if (result.good) "wave" else "idle", size = 64.dp)
+                            DressedBit(if (result.good) "wave" else "idle", size = 96.dp)
                         }
                     }
                     val words: @Composable () -> Unit = {
