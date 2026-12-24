@@ -1,0 +1,261 @@
+#!/usr/bin/env python3
+"""Drives Bitcall on a running emulator like a person would: opens every screen, takes real
+(simulated GSM) calls, checks Back never traps you, measures jank, then mashes at random.
+Usage: smoke.py <apk> <out dir>. Exits 1 if any check failed; screenshots are always written."""
+import json, os, re, subprocess, sys, time
+import xml.etree.ElementTree as ET
+
+APK, OUT = sys.argv[1], sys.argv[2]
+PKG = "app.bitcall"
+os.makedirs(OUT, exist_ok=True)
+results, shots = [], 0
+
+
+def adb(*a, timeout=60, check=False):
+    try:
+        r = subprocess.run(["adb", *a], capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return "TIMEOUT"
+    if check and r.returncode:
+        raise RuntimeError(f"adb {a}: {r.stdout}{r.stderr}")
+    return r.stdout + r.stderr
+
+
+def sh(cmd, timeout=60):
+    return adb("shell", cmd, timeout=timeout)
+
+
+def shot(name):
+    global shots
+    shots += 1
+    path = f"{OUT}/{shots:02d}-{name}.png"
+    with open(path, "wb") as f:
+        subprocess.run(["adb", "exec-out", "screencap", "-p"], stdout=f, timeout=60)
+
+
+def ok(name, passed, detail=""):
+    results.append(dict(check=name, passed=bool(passed), detail=str(detail)[:600]))
+    print(("PASS " if passed else "FAIL ") + name + (f"  [{detail}]" if detail != "" else ""), flush=True)
+
+
+def nodes():
+    """Everything with text on screen as (label, (x, y))."""
+    for _ in range(4):
+        sh("rm -f /sdcard/u.xml; uiautomator dump /sdcard/u.xml", timeout=40)
+        xml = adb("exec-out", "cat", "/sdcard/u.xml")
+        try:
+            root = ET.fromstring(xml[xml.index("<?xml"):] if "<?xml" in xml else xml)
+        except (ET.ParseError, ValueError):
+            time.sleep(1)
+            continue
+        out = []
+        for n in root.iter("node"):
+            label = n.get("text") or n.get("content-desc") or ""
+            b = [int(v) for v in re.findall(r"-?\d+", n.get("bounds", ""))]
+            if label and len(b) == 4:
+                out.append((label, ((b[0] + b[2]) // 2, (b[1] + b[3]) // 2)))
+        return out
+    return []
+
+
+def find(pattern):
+    return next((p for label, p in nodes() if re.search(pattern, label, re.I)), None)
+
+
+def tap(pattern, wait=1.2):
+    p = find(pattern)
+    if p:
+        sh(f"input tap {p[0]} {p[1]}")
+        time.sleep(wait)
+    return p
+
+
+def back():
+    sh("input keyevent 4")
+    time.sleep(1.2)
+
+
+def focus():
+    m = re.search(r"mCurrentFocus=.*?(\S+/\S+?)[}\s]", sh("dumpsys window | grep mCurrentFocus"))
+    return m.group(1) if m else ""
+
+
+def calls():
+    """Telecom's view of live calls, e.g. ['RINGING', 'ACTIVE']."""
+    d = sh("dumpsys telecom")
+    live = d.split("mCallAudioManager")[0]
+    return re.findall(r"\[Call id=\S+, state=(\w+)", live) or re.findall(r"state: (RINGING|ACTIVE|ON_HOLD|DIALING)", live)
+
+
+def wait_calls(want, secs=12):
+    end = time.time() + secs
+    while time.time() < end:
+        c = calls()
+        if want(c):
+            return c
+        time.sleep(0.5)
+    return calls()
+
+
+def crashes():
+    log = adb("logcat", "-d", "-b", "crash")
+    return log if PKG in log else ""
+
+
+def anrs():
+    return [l for l in adb("logcat", "-d", "-b", "events").splitlines() if "am_anr" in l and PKG in l]
+
+
+def home():
+    sh(f"am start -n {PKG}/.ui.MainActivity")
+    time.sleep(2)
+
+
+def add_contact(i, name, number, star):
+    ins = "content insert --uri content://com.android.contacts/"
+    sh(f"{ins}raw_contacts --bind account_type:n: --bind account_name:n:")
+    rid = re.findall(r"_id=(\d+)", sh("content query --uri content://com.android.contacts/raw_contacts --projection _id"))[-1]
+    sh(f"{ins}data --bind raw_contact_id:i:{rid} --bind mimetype:s:vnd.android.cursor.item/name --bind data1:s:'{name}'")
+    sh(f"{ins}data --bind raw_contact_id:i:{rid} --bind mimetype:s:vnd.android.cursor.item/phone_v2 --bind data1:s:{number} --bind data2:i:2")
+    if star:
+        sh(f"content update --uri content://com.android.contacts/contacts --bind starred:i:1 --where \"display_name='{name}'\"")
+
+
+# --- setup ------------------------------------------------------------------------------------
+adb("wait-for-device")
+print(adb("install", "-r", "-g", APK, timeout=300))
+print("role:", sh(f"cmd role add-role-holder android.app.role.DIALER {PKG}"))
+for i, (n, num, s) in enumerate([("Mom", "5551230001", 1), ("Grandma Rose", "5551230002", 1), ("Crew Office", "5551230003", 0), ("Taxi", "5551230004", 0)]):
+    add_contact(i, n, num, s)
+adb("logcat", "-c"); adb("logcat", "-b", "crash", "-c"); adb("logcat", "-b", "events", "-c")
+ok("is default phone app", PKG in sh("cmd role get-role-holders android.app.role.DIALER"))
+
+# --- first run + every screen -------------------------------------------------------------------
+t = sh(f"am start -W -n {PKG}/.ui.MainActivity")
+m = re.search(r"TotalTime: (\d+)", t)
+time.sleep(4)
+shot("first-run")
+ok("cold start under 5s", m and int(m.group(1)) < 5000, m and m.group(1) + "ms")
+tour = find(r"^SKIP$")
+ok("tour shows with SKIP", tour)
+tap(r"^SKIP$"); tap(r"^NOT NOW$")
+shot("keypad")
+for tab in ("RECENTS", "PEOPLE", "VMAIL"):
+    ok(f"open {tab}", tap(f"^{tab}$"))
+    shot(tab.lower())
+tap("^PEOPLE$")
+ok("open a contact", tap(r"^Grandma Rose$", 2))
+shot("contact")
+ok("contact page shows number", find(r"123.?0002"))
+back()
+ok("Back from contact returns to People", find(r"\+ ADD") and PKG in focus(), focus())
+ok("open Settings", tap(r"^Settings$"))
+shot("settings")
+for section in (r"^Caller ID", r"^Hold for Me", r"^Theme"):
+    ok(f"settings {section}", tap(section)); shot("settings-section"); back()
+ok("Back from a settings page returns to Settings", find(r"^SETTINGS$"))
+back()
+ok("Back from Settings returns home", find(r"^KEYPAD$") and PKG in focus(), focus())
+tap("^RECENTS$"); back()
+ok("Back from another tab stays in the app", PKG in focus(), focus())
+home()
+
+# rotate: does it lose your place?
+tap("^PEOPLE$"); tap(r"^Mom$", 2)
+sh("settings put system accelerometer_rotation 0; settings put system user_rotation 1"); time.sleep(3)
+shot("rotated")
+ok("rotation keeps the contact open", find(r"123.?0001"))
+sh("settings put system user_rotation 0"); time.sleep(2)
+sh(f"am force-stop {PKG}"); home()
+
+# --- calls --------------------------------------------------------------------------------------
+def ring(num):
+    adb("emu", "gsm", "call", num)
+    return wait_calls(lambda c: "RINGING" in c)
+
+
+def hang_all():
+    for num in ("5551230001", "5551230002", "5559876543"):
+        adb("emu", "gsm", "cancel", num)
+    sh("input keyevent KEYCODE_ENDCALL")
+    wait_calls(lambda c: not c, 6)
+    time.sleep(4)
+
+
+def swipe_handset(up):
+    pts = dict((k, p) for k, p in nodes() if re.search("ANSWER|DECLINE", k))
+    a = next((p for k, p in pts.items() if "ANSWER" in k), None)
+    d = next((p for k, p in pts.items() if "DECLINE" in k), None)
+    if not (a and d):
+        return False
+    mid = (a[1] + d[1]) // 2
+    sh(f"input swipe {a[0]} {mid} {a[0]} {a[1] if up else d[1]} 350")
+    return True
+
+
+sh("input keyevent 26"); time.sleep(2)  # screen off: the locked-phone case
+ok("rings", "RINGING" in ring("5551230001"))
+time.sleep(3); shot("incoming-locked")
+ok("call screen shows over the lock screen", "InCallActivity" in focus(), focus())
+ok("handset can be swiped", swipe_handset(True))
+c = wait_calls(lambda c: "ACTIVE" in c, 6)
+ok("swipe up answers", "ACTIVE" in c, c)
+shot("call-connected"); time.sleep(2); shot("call-active")
+for b in ("KEYPAD", "NOTES", "AUDIO", "MAGIC CUE"):
+    ok(f"call button {b}", tap(rf"^{b}$")); shot("call-" + b.lower().replace(" ", "-")); tap(rf"^{b}$", 0.6)
+
+adb("emu", "gsm", "call", "5551230002")
+c = wait_calls(lambda c: "RINGING" in c)
+time.sleep(1.5); shot("call-waiting")
+ok("second call shows CALL WAITING", find("CALL WAITING"), c)
+ok("hold + answer", tap(r"HOLD \+ ANSWER", 2), calls())
+c = calls(); shot("two-calls")
+ok("one call active, one held", "ACTIVE" in c and any("HOLD" in x for x in c), c)
+ok("ADD CALL opens the keypad", tap(r"^ADD CALL$", 2) and "MainActivity" in focus(), focus())
+shot("add-call")
+ok("keypad shows a way back to the call", find(r"(RETURN|BACK) TO CALL"))
+hang_all(); shot("after-calls")
+ok("no calls left", not calls(), calls())
+
+home()
+ring("5559876543"); time.sleep(3); shot("incoming-in-use")
+ok("in-use incoming call is visible", find(r"answer"), focus())
+sh(f"am start -n {PKG}/.ui.InCallActivity"); time.sleep(1.5); shot("incoming-unknown")
+swipe_handset(False)
+ok("swipe down declines", not wait_calls(lambda c: not c, 6), calls())
+time.sleep(4)
+
+sh(f"am start -a android.intent.action.CALL -d tel:5551230001"); time.sleep(4); shot("outgoing")
+ok("outgoing call screen", "InCallActivity" in focus(), focus())
+tap(r"^END$", 1); shot("call-over")
+ok("END hangs up", not wait_calls(lambda c: not c, 6), calls())
+time.sleep(4)
+ok("call screen closes itself", "InCallActivity" not in focus(), focus())
+hang_all()
+
+# --- speed --------------------------------------------------------------------------------------
+home(); tap("^KEYPAD$")
+sh(f"dumpsys gfxinfo {PKG} reset"); time.sleep(6)
+idle = re.search(r"Total frames rendered: (\d+)", sh(f"dumpsys gfxinfo {PKG}"))
+cpu = re.search(rf"([\d.]+)%\s+\d+/{PKG}", sh("dumpsys cpuinfo"))
+ok("idle keypad frame count (info)", True, f"{idle and idle.group(1)} frames in 6s, cpu {cpu and cpu.group(1)}%")
+tap("^PEOPLE$"); sh(f"dumpsys gfxinfo {PKG} reset")
+for _ in range(6):
+    sh("input swipe 500 1500 500 500 200")
+g = sh(f"dumpsys gfxinfo {PKG}")
+ok("scroll jank (info)", True, " ".join(re.findall(r"(Janky frames: .*|90th percentile: .*|99th percentile: .*)", g)[:3]))
+
+# --- mash ---------------------------------------------------------------------------------------
+home()
+mk = sh(f"monkey -p {PKG} --pct-syskeys 0 --pct-appswitch 2 --throttle 60 -s 128 --ignore-security-exceptions -v 4000", timeout=600)
+ok("4000 random taps without a crash", "// CRASH" not in mk and "NOT RESPONDING" not in mk, "\n".join(l for l in mk.splitlines() if "CRASH" in l or "NOT RESP" in l or "Msg" in l)[:400])
+hang_all(); home(); shot("after-mash")
+ok("still alive after mashing", PKG in focus(), focus())
+ok("no crashes logged", not crashes(), crashes()[:600])
+ok("no freezes (ANR) logged", not anrs(), anrs()[:2])
+
+open(f"{OUT}/logcat.txt", "w").write(adb("logcat", "-d", timeout=120))
+json.dump(results, open(f"{OUT}/results.json", "w"), indent=1)
+bad = [r for r in results if not r["passed"]]
+print(f"\n{len(results) - len(bad)}/{len(results)} checks passed")
+sys.exit(1 if bad else 0)

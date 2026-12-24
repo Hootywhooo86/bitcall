@@ -17,7 +17,8 @@ android {
         versionName = System.getenv("BITCALL_VERSION_NAME") ?: "0.1.0-pre"
 
         // On-device AI engine (llama.cpp + whisper.cpp). 64-bit ARM covers every phone from 2020 on.
-        ndk { abiFilters += "arm64-v8a" }
+        // -PskipNative leaves it out: quick builds that also install on x86_64 emulators.
+        if (!project.hasProperty("skipNative")) ndk { abiFilters += "arm64-v8a" }
         externalNativeBuild {
             cmake {
                 arguments += listOf(
@@ -33,7 +34,7 @@ android {
         }
     }
 
-    externalNativeBuild {
+    if (!project.hasProperty("skipNative")) externalNativeBuild {
         cmake {
             path("src/main/cpp/CMakeLists.txt")
             version = "3.31.6"
