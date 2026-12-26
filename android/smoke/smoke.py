@@ -305,6 +305,32 @@ def ringing_on():
     return "nothing"
 
 
+def muted():
+    """Android 17+ silences background apps without telling them; only the audio service's own log shows it."""
+    pid, d = sh(f"pidof {PKG}").strip(), sh("dumpsys audio", timeout=90)
+    now = [l.strip() for l in d.splitlines() if "state:started" in l and f"/{pid} " in l + " "]
+    return d, now, [l.strip() for l in d.splitlines() if "hardening" in l.lower() and PKG in l]
+
+
+def heard():
+    """A favourite's ring must really sound wherever you are: in another app, screen off, in Bitcall."""
+    sh(f"cmd notification allow_dnd {PKG}"); home(); sh("cmd notification set_dnd priority")
+    for where, go in (("in another app", "input keyevent KEYCODE_HOME"), ("screen off", "input keyevent KEYCODE_SLEEP"), ("in Bitcall", "")):
+        home()
+        if go:
+            sh(go)
+        time.sleep(6)  # long enough to count as being in the background
+        before = len(muted()[2])
+        c = ring("5551230001"); time.sleep(3)
+        d, now, log = muted()
+        open(f"{OUT}/audio-{where.replace(' ', '-')}.txt", "w").write(d)
+        shot("heard-" + where.replace(" ", "-"))
+        print("  ", where, focus(), *now, *log[before:], sep="\n   ")
+        ok(f"ring isn't muted by Android: {where}", "RINGING" in c and now and len(log) == before, f"{now} {log[before:]}")
+        hang_all()
+    sh("cmd notification set_dnd off")
+
+
 def dnd():
     """Favourites ring through Do Not Disturb, nobody else does; and the pop-up's buttons work."""
     sh(f"cmd notification allow_dnd {PKG}"); home()
@@ -340,6 +366,7 @@ def dnd():
 
 
 if PART == "dnd":
+    heard()
     dnd()
     finish()
 if PART == "use":

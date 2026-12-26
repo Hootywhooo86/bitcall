@@ -20,6 +20,8 @@ jobs:
       matrix:
         api: [30, 35]
         part: [use, mash, dnd]
+        include:
+          - { api: "37.2", part: dnd } # Android 17 mutes sound from apps in the background
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
