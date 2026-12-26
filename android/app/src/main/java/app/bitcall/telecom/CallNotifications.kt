@@ -76,6 +76,9 @@ object CallNotifications {
     private var nextId = 0
     /** What each id shows now, so an unchanged call isn't posted again (Android limits how often). */
     private val shown = HashMap<Int, Any>()
+    /** The ringing call's notification as last posted, for the service that keeps the ringtone audible. */
+    private var ringingNow: Pair<Int, Notification>? = null
+    fun ringingNotification(): Pair<Int, Notification>? = ringingNow?.takeIf { it.first in shown }
 
     /**
      * Makes the notifications match the calls: one "ongoing" for [current], one for the [incoming]
@@ -99,8 +102,9 @@ object CallNotifications {
 
     private fun post(nm: NotificationManager, id: Int, look: Any, build: (plain: Boolean) -> Notification) {
         if (shown[id] == look) return
-        runCatching { nm.notify(id, build(false)) }
-            .recoverCatching { nm.notify(id, build(true)) } // some phones refuse the call style
+        fun send(n: Notification) { nm.notify(id, n); if (id >= ID_RINGING) ringingNow = id to n }
+        runCatching { send(build(false)) }
+            .recoverCatching { send(build(true)) } // some phones refuse the call style
             .onSuccess { shown[id] = look }
     }
 

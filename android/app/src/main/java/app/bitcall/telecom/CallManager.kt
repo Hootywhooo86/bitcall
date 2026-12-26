@@ -272,6 +272,7 @@ object CallManager {
                 beeps = scope.launch { while (isActive) { ChipSound.waitingBeep(); delay(3500) } }
             }
         }
+        service?.ringing(audible && mode == RingMode.RING)
     }
 
     /** Normally the notification opens the call screen. If Android won't let it, open the screen ourselves. */
@@ -336,6 +337,7 @@ object CallManager {
         beeps = null
         sound = quiet
         Ringer.stop()
+        service?.ringing(false)
         stopAssist()
         RecorderService.callsChanged()
         CallNotifications.cancel(app)

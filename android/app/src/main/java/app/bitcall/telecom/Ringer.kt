@@ -100,6 +100,7 @@ object Ringer {
     private val loader = Executors.newSingleThreadExecutor()
     /** Goes up on every stop(), so a ringtone that finishes loading too late is thrown away. */
     private var turn = 0
+    private const val SLOW_MS = 1200L
 
     fun start(context: Context, decision: CallPolicy.Decision, starred: Boolean, tune: Int? = null) {
         start(context, decision, Caller(starred = starred, isContact = starred, tune = tune))
@@ -127,7 +128,8 @@ object Ringer {
         val stream = if (plan == RingPlan.ALARM) AudioManager.STREAM_ALARM else AudioManager.STREAM_RING
         CallTrace.note(
             "ring on ${if (plan == RingPlan.ALARM) "ALARM sound" else "ringtone sound"} · ringer mode ${ringerName(ringer)} · " +
-                "volume ${audio.getStreamVolume(stream)}/${audio.getStreamMaxVolume(stream)}",
+                "volume ${audio.getStreamVolume(stream)}/${audio.getStreamMaxVolume(stream)}" +
+                (if (audio.isStreamMute(stream)) " · MUTED by the phone" else "") + " · Android ${android.os.Build.VERSION.RELEASE}",
         )
         play(context, usage, vibrate = plan == RingPlan.ALARM || ringer != AudioManager.RINGER_MODE_SILENT,
             sound = !RingPlan.ringerSilences(plan, ringer), tune = caller.tune)
@@ -189,7 +191,7 @@ object Ringer {
             }.getOrNull()
             val t = if (r != null) null else chip(usage, tune)
             main.post {
-                if (turn != mine) { t?.release(); return@post } // answered or silenced meanwhile
+                if (turn != mine || track != null) { t?.release(); return@post } // answered, silenced or too late
                 if (r != null) {
                     ringtone = r
                     runCatching { r.play() }
@@ -200,6 +202,16 @@ object Ringer {
                 startTrack(t ?: chip(usage, tune))
             }
         }
+        // Never let a ringtone file that won't load leave a call vibrating in silence.
+        main.postDelayed({
+            if (turn == mine && ringtone == null && track == null) {
+                CallTrace.note("the ringtone is slow to load, using the chiptune instead")
+                Thread {
+                    val t = chip(usage, tune)
+                    main.post { if (turn != mine || ringtone != null || track != null) t?.release() else startTrack(t) }
+                }.start()
+            }
+        }, SLOW_MS)
         return if (phoneTone) "Playing your phone's ringtone." else "Playing the chiptune ringtone."
     }
 
