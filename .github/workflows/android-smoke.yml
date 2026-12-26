@@ -22,16 +22,8 @@ jobs:
         part: [use, mash, dnd]
         include:
           - { api: "37.2", part: dnd } # Android 17 mutes sound from apps in the background
-          # Temporary, to find when ringing during Do Not Disturb went quiet: 0.2.29 (worked) and 0.2.34 (silent).
-          - { api: "37.2", part: dnd, rev: 628bb16 }
-          - { api: "37.2", part: dnd, rev: ad1439c }
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - name: Build an older version, tested by today's script
-        if: matrix.rev
-        run: git checkout ${{ matrix.rev }} -- android/app
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -56,5 +48,5 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: smoke-api${{ matrix.api }}-${{ matrix.part }}${{ matrix.rev }}
+          name: smoke-api${{ matrix.api }}-${{ matrix.part }}
           path: smoke-out

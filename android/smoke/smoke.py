@@ -85,7 +85,10 @@ def calls():
     """Telecom's view of live calls, e.g. ['RINGING', 'ACTIVE']."""
     d = sh("dumpsys telecom")
     live = d.split("mCallAudioManager")[0]
-    return re.findall(r"\[Call id=\S+, state=(\w+)", live) or re.findall(r"state: (RINGING|ACTIVE|ON_HOLD|DIALING)", live)
+    found = re.findall(r"\[Call id=\S+, state=(\w+)", live) or re.findall(r"state: (RINGING|ACTIVE|ON_HOLD|DIALING)", live)
+    if not found and int(sh("getprop ro.build.version.sdk")) >= 37:  # its list looks different: ask the phone's radio side
+        found = {"1": ["RINGING"], "2": ["ACTIVE"]}.get(max(re.findall(r"mCallState=(\d)", sh("dumpsys telephony.registry")), default="0"), [])
+    return found
 
 
 def wait_calls(want, secs=12):
@@ -326,7 +329,7 @@ def heard():
         open(f"{OUT}/audio-{where.replace(' ', '-')}.txt", "w").write(d)
         shot("heard-" + where.replace(" ", "-"))
         print("  ", where, focus(), *now, *log[before:], sep="\n   ")
-        ok(f"ring isn't muted by Android: {where}", "RINGING" in c and now and len(log) == before, f"{now} {log[before:]}")
+        ok(f"ring isn't muted by Android: {where}", "RINGING" in c and now and len(log) == before and all("mutedState:" not in l or "mutedState:none" in l for l in now), f"{now} {log[before:]}")
         hang_all()
     sh("cmd notification set_dnd off")
 

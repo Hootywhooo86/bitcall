@@ -2,7 +2,6 @@ package app.bitcall.telecom
 
 import android.annotation.SuppressLint
 import android.content.Intent
-import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.OutcomeReceiver
 import android.telecom.Call
@@ -38,27 +37,6 @@ class BitcallInCallService : InCallService() {
 
     fun openCallScreen() {
         runCatching { startActivity(Intent(this, InCallActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
-    }
-
-    private var ringingId: Int? = null
-
-    /**
-     * Android 17 silently mutes sound from an app that isn't on screen, which is every call that
-     * comes in while you're using something else. Being a foreground service while it rings, shown as
-     * the incoming-call notification itself, is what lets the ringtone be heard.
-     */
-    fun ringing(on: Boolean) {
-        val now = CallNotifications.ringingNotification()
-        if (on && now != null) {
-            if (ringingId == now.first) return
-            runCatching { startForeground(now.first, now.second, ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL) }
-                .onSuccess { ringingId = now.first }
-                .onFailure { CallTrace.note("Android didn't let bitcall ring as a service: ${it.javaClass.simpleName}") }
-        } else ringingId?.let {
-            // Still ringing but muted: the notification stays, so the call can still be answered.
-            stopForeground(if (now?.first == it) STOP_FOREGROUND_DETACH else STOP_FOREGROUND_REMOVE)
-            ringingId = null
-        }
     }
 
     override fun onCallAdded(call: Call) {
