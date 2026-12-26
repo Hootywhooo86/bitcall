@@ -92,6 +92,11 @@ class CallRulesTest {
         assertEquals(RingPlan.SILENT, RingPlan.plan(p, starred = false, allowFavorites = true, suppressed = true, emergency = false))
         assertEquals(RingPlan.ALARM, RingPlan.plan(p, starred = true, allowFavorites = true, suppressed = true, emergency = false))
         assertEquals(RingPlan.SILENT, RingPlan.plan(p, starred = true, allowFavorites = false, suppressed = true, emergency = false))
+        // Android saying "this caller may ring" is no reason to use the ringtone: DND can still mute it.
+        assertEquals(RingPlan.ALARM, RingPlan.plan(p, starred = true, allowFavorites = true, suppressed = false, emergency = false))
+        assertEquals(RingPlan.ALARM, RingPlan.plan(p, starred = true, allowFavorites = true, suppressed = null, emergency = false))
+        assertEquals(RingPlan.ALARM, RingPlan.plan(p, starred = false, allowFavorites = true, suppressed = false, emergency = true))
+        assertEquals(RingPlan.RINGTONE, RingPlan.plan(INTERRUPTION_FILTER_ALL, starred = true, allowFavorites = true, suppressed = false, emergency = false))
         assertEquals(RingPlan.ALARM, RingPlan.plan(INTERRUPTION_FILTER_NONE, starred = false, allowFavorites = false, suppressed = true, emergency = true))
         assertEquals(RingPlan.RINGTONE, RingPlan.plan(INTERRUPTION_FILTER_ALL, starred = false, allowFavorites = false, suppressed = null, emergency = false))
         assertEquals(RingPlan.SILENT, RingPlan.plan(p, starred = false, allowFavorites = true, suppressed = null, emergency = false))

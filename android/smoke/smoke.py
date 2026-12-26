@@ -168,6 +168,7 @@ print(adb("install", "-r", "-g", APK, timeout=300))
 print("role:", sh(f"cmd role add-role-holder android.app.role.DIALER {PKG}"))
 for i, (n, num, s) in enumerate([("Mom", "5551230001", 1), ("Grandma Rose", "5551230002", 1), ("Crew Office", "5551230003", 0), ("Taxi", "5551230004", 0)]):
     add_contact(i, n, num, s)
+sh("settings put global hide_error_dialogs 1")  # another app's "isn't responding" box must not cover ours; ours is read from the log
 adb("logcat", "-c"); adb("logcat", "-b", "crash", "-c"); adb("logcat", "-b", "events", "-c")
 time.sleep(3)
 ok("is default phone app", PKG in sh("cmd role get-role-holders android.app.role.DIALER") + sh("telecom get-default-dialer"))
@@ -277,9 +278,9 @@ def use():
     ok("no calls left", not calls(), calls())
 
     home()
-    ring("5559876543"); time.sleep(3); shot("incoming-in-use")
-    ok("in-use incoming call is visible", find(r"answer"), focus())
-    sh(f"am start -n {PKG}/.ui.InCallActivity"); time.sleep(1.5); shot("incoming-unknown")
+    sh("input keyevent KEYCODE_SLEEP"); time.sleep(2)  # with the screen on, Android shows its pop-up instead: see dnd()
+    ring("5559876543"); time.sleep(3); shot("incoming-unknown")
+    ok("unknown caller fills the screen", "InCallActivity" in focus(), focus())
     swipe_handset(False)
     ok("swipe down declines", not wait_calls(lambda c: not c, 6), calls())
     time.sleep(4)
@@ -293,6 +294,54 @@ def use():
     hang_all()
 
 
+def ringing_on():
+    """What Bitcall is playing right now: ALARM, RINGTONE or nothing."""
+    pid = sh(f"pidof {PKG}").strip()
+    for line in sh("dumpsys audio").splitlines():
+        if "state:started" in line and f"/{pid} " in line + " ":
+            m = re.search(r"USAGE_(ALARM|NOTIFICATION_RINGTONE)", line)
+            if m:
+                return m.group(1).split("_")[-1]
+    return "nothing"
+
+
+def dnd():
+    """Favourites ring through Do Not Disturb, nobody else does; and the pop-up's buttons work."""
+    sh(f"cmd notification allow_dnd {PKG}"); home()
+    for mode, ringer, num, who, want in (
+        ("off", "NORMAL", "5551230001", "favourite, DND off", "RINGTONE"),
+        ("priority", "NORMAL", "5551230001", "favourite, DND on", "ALARM"),
+        ("priority", "SILENT", "5551230001", "favourite, DND on, phone on silent", "ALARM"),
+        ("alarms", "NORMAL", "5551230001", "favourite, alarms only", "ALARM"),
+        ("priority", "NORMAL", "5559876543", "stranger, DND on", "nothing"),
+        ("off", "SILENT", "5551230001", "favourite, DND off, phone on silent", "nothing"),
+    ):
+        sh("cmd notification set_dnd off"); sh(f"cmd audio set-ringer-mode {ringer}"); sh(f"cmd notification set_dnd {mode}")
+        time.sleep(1.5)
+        c = ring(num); time.sleep(2.5)
+        got = ringing_on()
+        ok(f"{who}: rings on {want}", "RINGING" in c and got == want,
+           f"{got}, calls {c}, zen {sh('settings get global zen_mode').strip()}, ringer {sh('settings get global mode_ringer').strip()}")
+        shot("dnd-" + re.sub(r"\W+", "-", who)); hang_all()
+    sh("cmd notification set_dnd off"); sh("cmd audio set-ringer-mode NORMAL")
+
+    # The pop-up isn't in the screen's own window, so its buttons are pressed by place (1080 px wide).
+    y, decline, answer = (357, 283, 796) if int(sh("getprop ro.build.version.sdk")) < 31 else (427, 307, 773)
+    home(); ring("5551230001"); time.sleep(2.5); shot("popup")
+    sh(f"input tap {decline} {y}")
+    c = wait_calls(lambda c: not c, 6)
+    ok("pop-up Decline works", not c, c); hang_all()
+    home(); ring("5551230001"); time.sleep(2.5)
+    sh(f"input tap {answer} {y}")
+    c = wait_calls(lambda c: "ACTIVE" in c, 6); time.sleep(1.5); shot("popup-answered")
+    ok("pop-up Answer works", "ACTIVE" in c and "InCallActivity" in focus(), f"{c} {focus()}")
+    ok("answering stops the ringing", ringing_on() == "nothing", ringing_on())
+    hang_all()
+
+
+if PART == "dnd":
+    dnd()
+    finish()
 if PART == "use":
     use()
     finish()
@@ -316,5 +365,5 @@ ok("4000 random taps without a crash", "// CRASH" not in mk and f"NOT RESPONDING
 if f"NOT RESPONDING: {PKG}" in mk or anrs():
     open(f"{OUT}/anr.txt", "w").write(mk[-200000:] + sh("dumpsys activity lastanr", timeout=60))
 sh("cmd statusbar collapse"); hang_all(); home(); shot("after-mash")
-ok("still alive after mashing", PKG in focus(), focus())
+ok("still alive after mashing", sh(f"pidof {PKG}").strip() and nodes(), focus())
 finish()

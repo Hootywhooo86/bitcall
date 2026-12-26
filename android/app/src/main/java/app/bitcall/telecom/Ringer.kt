@@ -35,13 +35,15 @@ object RingPlan {
     /**
      * [decide], but using Android's own verdict on this very call when it gave one: [suppressed]
      * false means DND lets the caller through (ring normally), true means it doesn't, null means
-     * Android didn't say. A possible emergency call-back is always heard.
+     * Android didn't say. Favorites and a possible emergency call-back always use the alarm sound.
      */
     fun plan(filter: Int, starred: Boolean, allowFavorites: Boolean, suppressed: Boolean?, emergency: Boolean): Int {
         val off = filter == NotificationManager.INTERRUPTION_FILTER_ALL || filter == NotificationManager.INTERRUPTION_FILTER_UNKNOWN
         return when {
-            off || suppressed == false -> RINGTONE
+            off -> RINGTONE
+            // Before Android's verdict: even for a caller DND lets through, the ringtone can be muted.
             emergency || (starred && allowFavorites) -> ALARM
+            suppressed == false -> RINGTONE
             suppressed == true -> SILENT
             else -> decide(filter, starred, allowFavorites)
         }
@@ -153,8 +155,7 @@ object Ringer {
     /** Settings → Ring-through check: rings like a ★ favorite would right now, for a few seconds. */
     fun test(context: Context, seconds: Int = 5): String {
         stop()
-        val nm = context.getSystemService(NotificationManager::class.java)
-        val plan = RingPlan.decide(nm.currentInterruptionFilter, starred = true, allowFavorites = Settings.now.dndAllowFavorites)
+        val plan = planFor(context, Caller(starred = true, isContact = true)) // the same rule a real call uses
         if (plan == RingPlan.SILENT) return "Silent: \"Let ★ favorites through\" is off."
         val usage = if (plan == RingPlan.ALARM) AudioAttributes.USAGE_ALARM else AudioAttributes.USAGE_NOTIFICATION_RINGTONE
         val audio = context.getSystemService(AudioManager::class.java)
