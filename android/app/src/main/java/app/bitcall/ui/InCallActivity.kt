@@ -94,6 +94,7 @@ import app.bitcall.telecom.CallSession
 import app.bitcall.telecom.CallUi
 import app.bitcall.telecom.HoldState
 import app.bitcall.telecom.ProximityGuard
+import app.bitcall.ears.CallEars
 import app.bitcall.telecom.RecorderService
 import app.bitcall.telecom.RouteKind
 import kotlinx.coroutines.Dispatchers
@@ -189,7 +190,7 @@ class InCallActivity : ComponentActivity() {
     }
 }
 
-private enum class Panel { NONE, KEYPAD, NOTES, CUE, REPLY, AUDIO }
+private enum class Panel { NONE, KEYPAD, NOTES, CUE, REPLY, AUDIO, EARS }
 
 private val DIALING = setOf(Call.STATE_DIALING, Call.STATE_CONNECTING, Call.STATE_NEW, Call.STATE_SELECT_PHONE_ACCOUNT, Call.STATE_PULLING_CALL)
 
@@ -264,7 +265,7 @@ internal fun InCallScreen(ui: CallUi, calls: List<CallUi>, onEarMode: (Boolean) 
     var declined by remember { mutableStateOf<Call?>(null) }
     if (ui.state == Call.STATE_DISCONNECTED) {
         // The next call on this screen starts with a clean deck.
-        SideEffect { picked = Panel.NONE; more = false; typed = "" }
+        SideEffect { app.bitcall.ears.EarTest.stop(); picked = Panel.NONE; more = false; typed = "" }
         val secs = remember { if (ui.connectTime > 0) (System.currentTimeMillis() - ui.connectTime) / 1000 else 0L }
         val game = LocalBitSettings.current.gameOn
         val xp = remember(ui.call) { if (game && !ui.enemy) app.bitcall.game.callXp(secs, ui.number) else null }
@@ -305,6 +306,7 @@ internal fun InCallScreen(ui: CallUi, calls: List<CallUi>, onEarMode: (Boolean) 
             panel == Panel.KEYPAD -> InCallKeypad(typed, tight, onBack = { picked = Panel.NONE }) { typed += it }
             panel == Panel.NOTES -> session?.let { key(it.id) { NotesPanel(it) } }
             panel == Panel.CUE -> CuePanel(ui.number, locked)
+            panel == Panel.EARS -> EarTestPanel()
             panel == Panel.AUDIO -> AudioPanel(audio, s.neverAutoAudio) { picked = Panel.NONE }
             panel == Panel.REPLY -> ReplyPanel(ui) { text -> declined = ui.call; CallManager.declineWithText(text) }
             showTranscript -> Card(Modifier.fillMaxWidth()) {
@@ -319,6 +321,8 @@ internal fun InCallScreen(ui: CallUi, calls: List<CallUi>, onEarMode: (Boolean) 
         afterUnlock(context) { safeStart(context, Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
     }
     val onHold = ui.state == Call.STATE_HOLDING
+    // Shizuku is set up but this phone hasn't been tested yet (or the test is still on screen).
+    val earsUntested = remember(more, s.earsMode, panel) { panel == Panel.EARS || (s.earsMode.isEmpty() && CallEars.state(context) == CallEars.State.READY) }
     val grid = if (!more) listOf(
         DeckButton(if (audio.muted) "MUTED" else "MUTE", if (audio.muted) "mute" else "mic", if (audio.muted) p.keys[2] else null) { CallManager.setMuted(!audio.muted) },
         DeckButton("KEYPAD", "keypad", p.accent.takeIf { panel == Panel.KEYPAD }) { toggle(Panel.KEYPAD) },
@@ -344,7 +348,9 @@ internal fun InCallScreen(ui: CallUi, calls: List<CallUi>, onEarMode: (Boolean) 
             if (hold == HoldState.OFF) CallManager.startHoldForMe() else CallManager.stopHoldForMe()
         })
         if (s.magicCue) add(DeckButton("MAGIC CUE", "sparkle", p.accent.takeIf { panel == Panel.CUE }) { toggle(Panel.CUE) })
-        if (twoCalls) add(addCall) else add(DeckButton("TRANSCRIBE", "chat", enabled = !dialing) { CallManager.startTranscript(); toast(context, "Listening. Words show up here as people talk.") })
+        if (twoCalls) add(addCall)
+        else if (earsUntested) add(DeckButton("EAR TEST", "earpiece", p.accent.takeIf { panel == Panel.EARS }, enabled = !dialing) { toggle(Panel.EARS) })
+        else add(DeckButton("TRANSCRIBE", "chat", enabled = !dialing) { CallManager.startTranscript(); toast(context, "Listening. Words show up here as people talk.") })
         add(DeckButton("BACK", "back") { more = false })
     }
 
@@ -772,7 +778,7 @@ private fun RingDeck(track: Dp?, replying: Boolean, onReply: () -> Unit, onAnswe
 // --- panels -----------------------------------------------------------------------------------
 
 @Composable
-private fun PanelTitle(icon: String, text: String) = Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+internal fun PanelTitle(icon: String, text: String) = Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
     PixelIcon(icon); Text(text, style = px(11, LocalPalette.current.accent))
 }
 
@@ -837,7 +843,7 @@ private fun NotesPanel(session: CallSession) {
     val partial by CallManager.partial.collectAsState()
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         PixelTextField(text, { text = it; session.notes.value = it }, Modifier.fillMaxWidth(), placeholder = "Type here. It's saved with this call.", label = "Call notes", singleLine = false, minLines = 3)
-        WideButton("note", "TRANSCRIBE (SPEAKER)", p.surface2, Modifier.fillMaxWidth()) { CallManager.startTranscript() }
+        WideButton("note", if (remember { CallManager.canHearCalls() }) "TRANSCRIBE" else "TRANSCRIBE (SPEAKER)", p.surface2, Modifier.fillMaxWidth()) { CallManager.startTranscript() }
         if (transcript.isNotBlank() || partial.isNotBlank()) Card(Modifier.fillMaxWidth()) {
             Text("TRANSCRIPT (best effort)", style = px(9, p.accent))
             Text(transcript + if (partial.isNotBlank()) "\n$partial…" else "", style = px(10, p.text), modifier = Modifier.padding(top = 6.dp))

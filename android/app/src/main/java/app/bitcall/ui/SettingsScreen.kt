@@ -106,6 +106,7 @@ enum class Section(val title: String, val icon: String, val group: String) {
     ACCESS("Large text & driving", "car", "Look & sound"),
     AI("On-device AI (beta)", "brain", "AI"),
     CLOUD("Cloud boost (optional)", "cloud", "AI"),
+    EARS("Hear calls, no speaker (beta)", "earpiece", "AI"),
     NOTES("Call notes", "note", "AI"),
     CUE("Magic Cue", "sparkle", "AI"),
     PRIVACY("Privacy & data", "lock", "Privacy"),
@@ -203,7 +204,7 @@ private fun Toggle(label: String, sub: String?, on: Boolean, set: (BitSettings, 
 }
 
 @Composable
-private fun Info(text: String, icon: String? = null) {
+internal fun Info(text: String, icon: String? = null) {
     val p = LocalPalette.current
     Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         if (icon != null) PixelIcon(icon)
@@ -212,11 +213,11 @@ private fun Info(text: String, icon: String? = null) {
 }
 
 @Composable
-private fun Label(text: String) = Text(text, style = px(10, LocalPalette.current.accent), modifier = Modifier.padding(top = 14.dp, bottom = 6.dp))
+internal fun Label(text: String) = Text(text, style = px(10, LocalPalette.current.accent), modifier = Modifier.padding(top = 14.dp, bottom = 6.dp))
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun Chips(content: @Composable () -> Unit) =
+internal fun Chips(content: @Composable () -> Unit) =
     FlowRow(Modifier.padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { content() }
 
 /** One line with an icon and, on the right, a button that removes or undoes it. */
@@ -266,11 +267,12 @@ private fun SectionBody(section: Section, onChanged: () -> Unit, onExit: () -> U
         }
         Section.HOLD -> {
             Toggle("Hold for Me", "Adds a HOLD FOR ME button during calls", s.holdForMe) { b, v -> b.copy(holdForMe = v) }
-            Info("Experimental. It puts the call on speaker, mutes you and listens for a person. When someone picks up you get a jingle and a buzz. It can miss, so keep the phone close and the volume up.", "hourglass")
+            Info((if (s.earsMode.isEmpty()) "Experimental. It puts the call on speaker, mutes you and listens" else "Experimental. It mutes you and listens") + " for a person. When someone picks up you get a jingle and a buzz. It can miss, so keep the phone close and the volume up.", "hourglass")
         }
         Section.NOTES -> {
-            Toggle("Live transcript", "Writes down calls as you talk. Puts them on speaker", s.liveTranscript) { b, v -> b.copy(liveTranscript = v) }
-            Info("Tap NOTES during a call to write something down, or add a note later from Recents. Transcripts listen through the speaker, so they won't be perfect.", "note")
+            Toggle("Live transcript", if (s.earsMode.isEmpty()) "Writes down calls as you talk. Works best on speaker" else "Writes down calls as you talk, after a spoken notice", s.liveTranscript) { b, v -> b.copy(liveTranscript = v) }
+            Info("Tap NOTES during a call to write something down, or add a note later from Recents. " +
+                if (s.earsMode.isEmpty()) "Transcripts listen through the speaker, so they won't be perfect. Hear calls, no speaker (beta) can fix that." else "The words are worked out on this phone.", "note")
         }
         Section.CUE -> {
             Toggle("Magic Cue", "Show helpful facts during calls", s.magicCue) { b, v -> b.copy(magicCue = v) }
@@ -280,11 +282,13 @@ private fun SectionBody(section: Section, onChanged: () -> Unit, onExit: () -> U
             Toggle("Record every call", "Starts as soon as a call connects", s.autoRecord) { b, v -> b.copy(autoRecord = v) }
             Toggle("Use speaker while recording", "Needed to hear the other person", s.recordOnSpeaker) { b, v -> b.copy(recordOnSpeaker = v) }
             Info("Every recording starts by saying \"${RecorderService.NOTICE}\" so everyone knows. This can't be turned off.", "info")
-            Info("Recordings are saved in Recordings/Bitcall on your phone and play from Recents. Android won't let apps record the call itself, so Bitcall records through the microphone.", "record")
+            Info("Recordings are saved in Recordings/Bitcall on your phone and play from Recents. " +
+                if (s.earsMode.isEmpty()) "Android won't let apps record the call itself, so Bitcall records through the microphone." else "You passed the ear test, so both sides are recorded without the speaker, apart from the notice.", "record")
         }
         Section.THEME -> ThemeEditor()
         Section.AI -> AiSettings()
         Section.CLOUD -> CloudBoostPanel()
+        Section.EARS -> EarsSettings()
         Section.TOUR -> {
             Info("Bit shows you around: keypad tricks, swipes, call buttons and the AI settings.", "help")
             Chips { BigChip("▶ REPLAY THE TOUR", true) { Settings.update { it.copy(tourSeen = false) }; onChanged(); onExit() } }

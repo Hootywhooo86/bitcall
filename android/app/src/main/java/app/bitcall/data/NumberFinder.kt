@@ -8,7 +8,7 @@ object NumberFinder {
     private val NUMBER = Regex(
         """(?<![\d+*#])(?:""" +
             // Canada and US: 403-555-0123, (403) 555 0123, +1 403.555.0123
-            """(?:\+?1$SEP)?(?:\([2-9]\d{2}\)|[2-9]\d{2})$SEP[2-9]\d{2}$SEP\d{4}""" +
+            """(?:\+?1$SEP)?(?:\([2-9]\d{2}\)|[2-9]\d{2})$SEP\d{3}$SEP\d{4}""" +
             // Anywhere else, written with its + code: +44 20 7946 0958, +44 (0)20 7946 0958
             """|\+\d(?:$SEP(?:\(0\)$SEP)?\(?\d\)?){6,14}""" +
             // Local, without an area code: 555-0123

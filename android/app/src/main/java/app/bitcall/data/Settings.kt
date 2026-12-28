@@ -57,6 +57,8 @@ data class BitSettings(
     val gameOn: Boolean = true,
     val defaultTune: Int = 0, // index into ChipSound.TUNES, for callers without their own tune
     val scenePlace: String = "CITY",
+    /** Which way of hearing calls without the speaker passed the ear test (an EarMode name); "" = none. */
+    val earsMode: String = "",
 ) {
     companion object {
         val DEFAULT_REPLIES = listOf(
@@ -144,6 +146,7 @@ object Settings {
             gameOn = prefs.getBoolean("gameOn", d.gameOn),
             defaultTune = prefs.getInt("defaultTune", d.defaultTune),
             scenePlace = prefs.getString("scenePlace", d.scenePlace)!!,
+            earsMode = prefs.getString("earsMode", d.earsMode)!!,
         )
     }
 
@@ -197,6 +200,7 @@ object Settings {
         Field("gameOn", { it.gameOn }) { e, s -> e.putBoolean("gameOn", s.gameOn) },
         Field("defaultTune", { it.defaultTune }) { e, s -> e.putInt("defaultTune", s.defaultTune) },
         Field("scenePlace", { it.scenePlace }) { e, s -> e.putString("scenePlace", s.scenePlace) },
+        Field("earsMode", { it.earsMode }) { e, s -> e.putString("earsMode", s.earsMode) },
     )
 
     /** The keys an update from [a] to [b] writes. */

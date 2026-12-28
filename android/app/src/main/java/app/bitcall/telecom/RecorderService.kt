@@ -9,7 +9,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
-import android.media.AudioAttributes
 import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
@@ -18,13 +17,14 @@ import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
-import android.speech.tts.TextToSpeech
-import android.speech.tts.UtteranceProgressListener
 import android.telecom.Call
 import android.widget.Toast
 import app.bitcall.R
 import app.bitcall.data.Settings
-import kotlinx.coroutines.CompletableDeferred
+import app.bitcall.ears.AacWriter
+import app.bitcall.ears.Announcer
+import app.bitcall.ears.CallEars
+import app.bitcall.ears.EarFormat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.MainScope
@@ -34,7 +34,6 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -42,8 +41,8 @@ import java.util.Locale
 /**
  * Records calls into the phone's Recordings/Bitcall folder.
  *
- * Android blocks third-party apps from the call audio stream, so this records the microphone with
- * the call on speaker. Every recording opens with a spoken notice, since Canadian law requires the
+ * With Shizuku and a passed ear test it records both sides of the call itself. Otherwise Android
+ * keeps the call's sound from apps, so it records the microphone with the call on speaker. Every recording opens with a spoken notice, since Canadian law requires the
  * consent of at least one party and announcing it keeps everyone informed. If the notice can't be
  * spoken, nothing is recorded.
  *
@@ -55,8 +54,6 @@ class RecorderService : Service() {
         private const val START = "start"
         private const val STOP = "stop"
         const val NOTICE = "This call is being recorded."
-        /** Long enough for a cold text-to-speech engine to start and say the notice. */
-        private const val NOTICE_LIMIT_MS = 10_000L
 
         private var running: RecorderService? = null
         /** Saves files after the service itself is gone. */
@@ -89,9 +86,32 @@ class RecorderService : Service() {
         }
     }
 
-    private class Recording(val recorder: MediaRecorder, val pfd: ParcelFileDescriptor, val uri: Uri) {
+    private abstract class Recording(val pfd: ParcelFileDescriptor, val uri: Uri) {
+        /** No sound is coming in. */
+        abstract val blocked: Boolean
+        /** Stops; false if nothing usable was recorded. */
+        abstract suspend fun end(): Boolean
+    }
+
+    private class MicRecording(val recorder: MediaRecorder, pfd: ParcelFileDescriptor, uri: Uri) : Recording(pfd, uri) {
         /** Android gives the app silence instead of sound while something else owns the microphone. */
-        val blocked get() = runCatching { recorder.activeRecordingConfiguration?.isClientSilenced }.getOrNull() == true
+        override val blocked get() = runCatching { recorder.activeRecordingConfiguration?.isClientSilenced }.getOrNull() == true
+        /** stop() throws when there's no sound at all. */
+        override suspend fun end() = runCatching { recorder.stop() }.isSuccess.also { recorder.release() }
+    }
+
+    /** Both sides of the call itself, no speaker needed. */
+    private class CallRecording(pfd: ParcelFileDescriptor, uri: Uri) : Recording(pfd, uri), CallEars.Listener {
+        private val writer = AacWriter(pfd.fileDescriptor)
+        @Volatile private var lost = false
+        @Volatile private var heard = false
+        override val blocked get() = lost
+        override fun onLost() { lost = true }
+        override fun onSound(you: ShortArray, them: ShortArray) {
+            if (!heard) heard = EarFormat.loudness(them) > 20 || EarFormat.loudness(you) > 20
+            writer.write(you, them)
+        }
+        override suspend fun end(): Boolean { CallEars.unlisten(this); return writer.close() && heard }
     }
 
     private val scope = MainScope()
@@ -99,7 +119,6 @@ class RecorderService : Service() {
     private var parties = 0
     private var session: CallSession? = null
     private var recording: Recording? = null
-    private var tts: TextToSpeech? = null
     private var finished = false
 
     override fun onBind(intent: Intent?) = null
@@ -147,20 +166,25 @@ class RecorderService : Service() {
         session = CallManager.session.value
         if (!onCall()) { finish(); return }
         CallManager.recording.value = true
-        if (Settings.now.recordOnSpeaker) CallManager.speakerForListening()
+        val direct = CallEars.usable(this)
+        if (!direct && Settings.now.recordOnSpeaker) CallManager.speakerForListening()
         scope.launch {
-            if (!announce()) { finish("Not recording: your phone couldn't say the recording notice."); return@launch }
+            Announcer.say(applicationContext, NOTICE, viaSpeaker = direct)?.let { finish("Not recording: $it"); return@launch }
             if (!onCall()) { finish(); return@launch }
             val who = (ui?.let { it.name ?: it.number } ?: "call").replace(Regex("[^A-Za-z0-9+]"), "_")
             // Never cancelled halfway: if stop is tapped meanwhile, the microphone is let go right here.
             withContext(NonCancellable) {
-                val r = withContext(Dispatchers.IO) { open(who) }
+                val r = withContext(Dispatchers.IO) { (if (direct) open(who, direct = true) else null) ?: open(who, direct = false) }
                 if (finished) r?.let { saver.launch { discard(it) } } else recording = r
             }
             if (finished) return@launch
             val r = recording
             if (r == null) { finish("The recording couldn't be started."); return@launch }
             if (!onCall()) { finish(); return@launch }
+            if (direct && r is MicRecording) {
+                say(this@RecorderService, "Couldn't hear the call directly, so it's on speaker.")
+                if (Settings.now.recordOnSpeaker) CallManager.speakerForListening()
+            }
             watchForSilence(r)
         }
     }
@@ -190,26 +214,7 @@ class RecorderService : Service() {
         finish(if (CallManager.isActive(t) || t.parent != null) "Calls merged, so the recording stopped. Tap record to start a new one." else null)
     }
 
-    /** Speaks the recording notice over the speaker (so the mic carries it into the call). True once it was said. */
-    private suspend fun announce(): Boolean {
-        val ready = CompletableDeferred<Boolean>()
-        val said = CompletableDeferred<Boolean>()
-        val t = TextToSpeech(this) { status -> ready.complete(status == TextToSpeech.SUCCESS) }
-        tts = t
-        return withTimeoutOrNull(NOTICE_LIMIT_MS) {
-            if (!ready.await()) return@withTimeoutOrNull false
-            t.setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION).build())
-            t.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                override fun onStart(id: String?) {}
-                override fun onDone(id: String?) { said.complete(true) }
-                @Deprecated("Deprecated in Java") override fun onError(id: String?) { said.complete(false) }
-            })
-            if (t.speak(NOTICE, TextToSpeech.QUEUE_FLUSH, null, "notice") != TextToSpeech.SUCCESS) return@withTimeoutOrNull false
-            said.await()
-        } == true
-    }
-
-    private fun open(who: String): Recording? {
+    private suspend fun open(who: String, direct: Boolean): Recording? {
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
         val dir = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Environment.DIRECTORY_RECORDINGS else Environment.DIRECTORY_MUSIC
         val values = ContentValues().apply {
@@ -223,7 +228,12 @@ class RecorderService : Service() {
         var recorder: MediaRecorder? = null
         return runCatching {
             uri = contentResolver.insert(MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values)!!
-            pfd = contentResolver.openFileDescriptor(uri!!, "w")!!
+            pfd = contentResolver.openFileDescriptor(uri!!, if (direct) "rw" else "w")!!
+            if (direct) {
+                val r = CallRecording(pfd!!, uri!!)
+                CallEars.listen(applicationContext, r)?.let { r.end(); error(it) }
+                return@runCatching r
+            }
             @Suppress("DEPRECATION")
             val m = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) MediaRecorder(this) else MediaRecorder()
             recorder = m
@@ -235,7 +245,7 @@ class RecorderService : Service() {
             m.setOutputFile(pfd!!.fileDescriptor)
             m.prepare()
             m.start()
-            Recording(m, pfd!!, uri!!)
+            MicRecording(m, pfd!!, uri!!)
         }.onFailure {
             recorder?.release()
             pfd?.runCatching { close() }
@@ -243,15 +253,13 @@ class RecorderService : Service() {
         }.getOrNull()
     }
 
-    /** False if nothing usable was recorded (stop() throws when there's no sound at all). */
-    private fun close(r: Recording): Boolean {
-        val ok = runCatching { r.recorder.stop() }.isSuccess
-        r.recorder.release()
+    private suspend fun close(r: Recording): Boolean {
+        val ok = r.end()
         runCatching { r.pfd.close() }
         return ok
     }
 
-    private fun discard(r: Recording) {
+    private suspend fun discard(r: Recording) {
         close(r)
         runCatching { applicationContext.contentResolver.delete(r.uri, null, null) }
     }
@@ -263,14 +271,12 @@ class RecorderService : Service() {
         if (running === this) running = null
         CallManager.recording.value = false
         why?.let { say(this, it) }
-        tts?.shutdown()
-        tts = null
         val r = recording
         val s = session
         recording = null
         if (r != null) saver.launch {
             val app = applicationContext
-            val saved = close(r) && runCatching {
+            val saved = runCatching { close(r) }.getOrDefault(false) && runCatching {
                 app.contentResolver.update(r.uri, ContentValues().apply { put(MediaStore.Audio.Media.IS_PENDING, 0) }, null, null) > 0
             }.getOrDefault(false)
             if (saved) { if (s != null) CallManager.onRecordingSaved(r.uri.toString(), s) }

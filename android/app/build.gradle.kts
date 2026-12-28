@@ -74,7 +74,7 @@ android {
     // This check reports every produceState written "value = withContext(...) { ... }", which does assign the value.
     lint { disable += "ProduceStateDoesNotAssignValue" }
 
-    buildFeatures { compose = true }
+    buildFeatures { compose = true; aidl = true }
     testOptions { unitTests.isReturnDefaultValues = true }
 }
 
@@ -89,6 +89,11 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    // Hearing calls without the speaker, for people who set up Shizuku. Does nothing without it.
+    implementation("dev.rikka.shizuku:api:13.1.5")
+    implementation("dev.rikka.shizuku:provider:13.1.5")
+    // Has Android compile the app's code ahead of time (src/main/baseline-prof.txt), so it's smooth from the start.
+    implementation("androidx.profileinstaller:profileinstaller:1.4.1")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303") // the real thing; android.jar only has stubs
 }

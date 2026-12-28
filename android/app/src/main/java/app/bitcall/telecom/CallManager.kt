@@ -9,6 +9,11 @@ import android.telecom.Call
 import android.telecom.VideoProfile
 import app.bitcall.assist.ChipSound
 import app.bitcall.assist.Transcriber
+import app.bitcall.ears.Announcer
+import app.bitcall.ears.CallEars
+import app.bitcall.ears.EarFormat
+import app.bitcall.ears.EarMode
+import app.bitcall.ears.WhoSpoke
 import app.bitcall.data.CallMemo
 import app.bitcall.data.ContactLookup
 import app.bitcall.data.ContactsRepo
@@ -379,7 +384,7 @@ object CallManager {
             if ((Settings.now.drivingMode || speakerCall === call) && !audio.value.onHeadset) setSpeaker(true)
             if (speakerCall === call) speakerCall = null
             if (Settings.now.autoRecord && !recording.value) RecorderService.start(app)
-            if (Settings.now.liveTranscript) ensureTranscriber()
+            if (Settings.now.liveTranscript) { if (canHearCalls()) listenIn(save = true) else ensureTranscriber() }
         }
     }
 
@@ -391,6 +396,7 @@ object CallManager {
         if (p?.state != Call.STATE_DIALING && p?.state != Call.STATE_ACTIVE) postDialWait.value = null
         session.value = p?.let { sessions[it.call] }
         RecorderService.callsChanged()
+        checkListening()
         // The ringing call has its own notification, so it can be answered while another call goes on.
         // It waits the moment it takes to know who's calling: that decides whether it may pass DND.
         val incoming = ringingCall
@@ -600,30 +606,111 @@ object CallManager {
     // --- Hold for Me + live transcript (speaker + mic workaround) ----------------------------
 
     fun startHoldForMe() {
-        speakerForListening()
-        setMuted(true)
+        // Whoever picks up later never heard the transcript notice, so a running transcript ends here.
+        if (ears != null || earsJob?.isActive == true) stopAssist()
         hold.value = HoldState.LISTENING
-        ensureTranscriber()
+        setMuted(true)
+        // No notice here (you're muted), so what it hears is only checked for a person, never kept.
+        if (canHearCalls()) listenIn(save = false) else { speakerForListening(); ensureTranscriber() }
     }
 
     fun stopHoldForMe() {
         hold.value = HoldState.OFF
         setMuted(false)
-        if (!Settings.now.liveTranscript) stopAssist()
+        if (!Settings.now.liveTranscript || (ears != null && !keepWords)) stopAssist()
     }
 
-    fun startTranscript() { speakerForListening(); ensureTranscriber() }
+    fun startTranscript() {
+        if (canHearCalls()) listenIn(save = true) else { speakerForListening(); ensureTranscriber() }
+    }
+
+    // --- hearing the call itself, without the speaker (Shizuku) ---------------------------------
+
+    /** The ear test passed and live words are possible, so the speaker isn't needed. */
+    fun canHearCalls() = CallEars.usable(app) && Transcriber.callAvailable(app)
+
+    private var ears: CallEars.Listener? = null
+    private var earsJob: Job? = null
+    /** What's heard goes into the transcript; only after the notice was spoken. */
+    private var keepWords = false
+    /** The call that's being listened to, and how many people were in it when they were told. */
+    private var earsCall: Call? = null
+    private var earsParties = 0
+
+    private fun listenIn(save: Boolean) {
+        if (save && ears != null && !keepWords) stopAssist() // Hold for Me was listening; now it's for keeps
+        if (transcriber != null || earsJob?.isActive == true) return
+        val call = primary?.call?.takeIf { isActive(it) } ?: return
+        val mode = CallEars.tested ?: return
+        earsCall = call
+        earsParties = call.children.size
+        earsJob = ui.launch {
+            if (save) {
+                Announcer.say(app, TRANSCRIPT_NOTICE, viaSpeaker = true)?.let { cantListen("Not writing down this call: $it"); return@launch }
+            }
+            if (!sameCall(call)) return@launch
+            keepWords = save
+            val who = WhoSpoke()
+            val t = Transcriber(app, fromCall = true, onProblem = { tell(it); stopAssist() }) { text, final ->
+                val line = if (final && save && mode != EarMode.MIXED) who.take() + text else text
+                heard(text, line, final, keep = save)
+            }
+            val listener = object : CallEars.Listener {
+                override fun onSound(you: ShortArray, them: ShortArray) {
+                    who.add(EarFormat.loudness(you), EarFormat.loudness(them))
+                    // Mixed sound is already both of you in one; hold music only needs their side.
+                    t.feed(EarFormat.mono(you, them, onlyThem = !save || mode == EarMode.MIXED))
+                }
+                override fun onLost() { ui.launch { if (ears != null) { tell("Shizuku stopped, so Bitcall can't hear the call any more."); stopAssist() } } }
+            }
+            val problem = CallEars.listen(app, listener)
+            if (problem != null) { cantListen("Couldn't listen to the call: $problem"); return@launch }
+            // Stopped while the helper was starting.
+            if (!isActive || !sameCall(call)) { CallEars.unlisten(listener); return@launch }
+            ears = listener
+            transcriber = t
+            t.start()
+        }
+    }
+
+    private fun cantListen(why: String) {
+        tell(why)
+        earsCall = null
+        if (hold.value == HoldState.LISTENING) { hold.value = HoldState.OFF; setMuted(false) }
+    }
+
+    private fun sameCall(call: Call) = isActive(call) && call.children.size <= earsParties
+
+    /** Stops when that call ends, goes on hold or gets merged: whoever is next hasn't heard the notice. */
+    private fun checkListening() {
+        val call = earsCall ?: return
+        if (sameCall(call)) return
+        if (ears != null && keepWords && (call.state == Call.STATE_HOLDING || call.parent != null)) tell("Transcript paused. Tap TRANSCRIBE to go on.")
+        stopAssist()
+    }
+
+    private fun tell(text: String) { ui.launch { android.widget.Toast.makeText(app, text, android.widget.Toast.LENGTH_LONG).show() } }
+
+    private const val TRANSCRIPT_NOTICE = "This call is being transcribed."
+
+    private fun heard(text: String, line: String, final: Boolean, keep: Boolean) {
+        partial.value = if (final || !keep) "" else text
+        if (final && keep) session.value?.transcript?.let { it.value = (it.value + "\n" + line).trim() }
+        if (hold.value == HoldState.LISTENING && HoldDetector.isHuman(text)) humanDetected()
+    }
 
     private fun ensureTranscriber() {
         if (transcriber != null) return
-        transcriber = Transcriber(app) { text, final ->
-            partial.value = if (final) "" else text
-            if (final) session.value?.transcript?.let { it.value = (it.value + "\n" + text).trim() }
-            if (hold.value == HoldState.LISTENING && HoldDetector.isHuman(text)) humanDetected()
-        }.also { it.start() }
+        transcriber = Transcriber(app) { text, final -> heard(text, text, final, keep = true) }.also { it.start() }
     }
 
     private fun stopAssist() {
+        earsJob?.cancel()
+        earsJob = null
+        ears?.let { l -> scope.launch { CallEars.unlisten(l) } }
+        ears = null
+        earsCall = null
+        keepWords = false
         transcriber?.stop()
         transcriber = null
         partial.value = ""

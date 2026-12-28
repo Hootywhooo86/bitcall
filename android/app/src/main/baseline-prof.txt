@@ -1,0 +1,3 @@
+# All of Bitcall's own code is worth compiling ahead of time: it is small, and every screen matters.
+HSPLapp/bitcall/**;->**(**)**
+Lapp/bitcall/**;

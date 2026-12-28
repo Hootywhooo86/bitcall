@@ -398,6 +398,61 @@ def dnd():
     hang_all()
 
 
+def ears():
+    """Hearing a call through Shizuku: set-up page, the helper process, the ear test. Emulators have no phone
+    line to listen to, so what counts is that the helper starts and the test reaches a verdict."""
+    def settings_page():
+        home(); tap(r"^Settings$")
+        for _ in range(6):
+            if find(r"^Hear calls"):
+                break
+            sh("input swipe 500 1500 500 700 300"); time.sleep(0.8)
+        return tap(r"^Hear calls", 2)
+
+    ok("settings has Hear calls", settings_page()); shot("ears-1-get")
+    ok("step 1: get Shizuku", find(r"GET SHIZUKU$"))
+    print(adb("install", "-r", "shizuku.apk", timeout=120)); time.sleep(3)
+    shot("ears-2-start"); ok("step 2: start it", find(r"OPEN SHIZUKU$"))
+    sh("monkey -p moe.shizuku.privileged.api -c android.intent.category.LAUNCHER 1"); time.sleep(4)
+    folder = sh("pm path moe.shizuku.privileged.api").split("package:")[1].split("/base.apk")[0].strip()
+    lib = sh(f"find {folder}/lib -name libshizuku.so").strip()
+    out = sh(lib) if lib else sh("sh /sdcard/Android/data/moe.shizuku.privileged.api/start.sh")
+    print(out[-1500:]); time.sleep(4)
+    settings_page(); shot("ears-3-allow")
+    ok("step 3: allow Bitcall", tap(r"^ALLOW$", 3), out[-300:]); shot("ears-3-question")
+    tap(r"^Allow all the time$", 3); time.sleep(2)
+    settings_page(); shot("ears-4-ready")
+    ok("step 4: ready for the test", find(r"TEST IT IN A CALL"))
+    home(); ring("5551230001"); time.sleep(2)
+    sh("input keyevent KEYCODE_CALL"); wait_calls(lambda c: "ACTIVE" in c, 8)
+    if "InCallActivity" not in focus():
+        home(); tap(r"RETURN TO CALL", 2)
+    tap("^MORE$"); shot("ears-5-more")
+    ok("call screen offers EAR TEST", tap(r"^EAR TEST$", 2)); shot("ears-6-panel")
+    ok("start the test", tap(r"^START$", 4)); shot("ears-7-running")
+    ps = sh("ps -A -o USER,NAME | grep -i bitcall")
+    ok("helper runs as the shell user", re.search(r"shell\s+\S*bitcall\S*ears", ps), ps)
+    print(sh("dumpsys audio | grep -iE 'com.android.shell|src:' | tail -20"))
+    end = time.time() + 90
+    said = None
+    while time.time() < end and not said:
+        said = next((k for k, _ in nodes() if re.search("It works|heard|couldn't start", k)), None)
+        time.sleep(2)
+    shot("ears-8-verdict")
+    ok("the test reaches a verdict", said, said)
+    ok("the sound could be opened", said and "couldn't start" not in said, said)
+    if tap(r"^COPY REPORT$"):
+        shot("ears-9-copied")
+    time.sleep(3)
+    ps = sh("ps -A -o USER,NAME | grep -i bitcall")
+    ok("helper is gone afterwards", "ears" not in ps, ps)
+    print(sh("logcat -d | grep -iE 'shizuku|bitcall:ears|EarsService|AudioRecord|attribution' | tail -60")[-6000:])
+    hang_all()
+
+
+if PART == "ears":
+    ears()
+    finish()
 if PART == "dnd":
     heard()
     dnd()

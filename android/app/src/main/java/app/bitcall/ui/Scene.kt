@@ -253,7 +253,10 @@ fun SceneBackdrop(modifier: Modifier = Modifier, place: Place = chosenPlace(), t
             drawRect(Color(scene.first.sky.sky[0]))
             drawImage(scene.second, dstOffset = IntOffset(0, top), dstSize = IntSize(scene.first.w * ap, scene.first.h * ap), filterQuality = FilterQuality.None)
         }
-        val step = rememberStep(4)
+        // On battery saver the sky moves once a second instead of four times.
+        val context = androidx.compose.ui.platform.LocalContext.current
+        val saver = remember(tod) { context.getSystemService(android.os.PowerManager::class.java)?.isPowerSaveMode == true }
+        val step = rememberStep(if (saver) 1 else 4)
         if (scene != null) Canvas(Modifier.fillMaxSize().graphicsLayer {}) {
             val t = step.intValue
             val s = scene.first

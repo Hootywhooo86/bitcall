@@ -42,6 +42,7 @@ class NumberFinderTest {
         assertEquals(listOf("4035550123", "7805550199"), find("Cell 403-555-0123, work 780-555-0199"))
         assertEquals(listOf("4035550123", "7805550199"), find("403-555-0123/780-555-0199"))
         assertEquals(listOf("4035550123", "7805550199"), find("403 555 0123\n780 555 0199"))
+        assertEquals(listOf("5551230002", "7805550199"), find("Cell 555-123-0002, work 780-555-0199"))
         // The same number written twice is one number.
         one("403-555-0123 (thats +1 403 555 0123)", "4035550123")
     }
