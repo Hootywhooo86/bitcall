@@ -52,6 +52,8 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -70,7 +72,8 @@ import kotlin.random.Random
 @Composable
 fun DroppingDigits(text: String, sizeSp: Int, color: Color, shatter: ShatterState) {
     Row(
-        Modifier.drawWithContent { drawContent(); drawShatter(shatter, color) },
+        // Read aloud as one number, not a pile of single digits.
+        Modifier.drawWithContent { drawContent(); drawShatter(shatter, color) }.clearAndSetSemantics { contentDescription = text },
         verticalAlignment = Alignment.CenterVertically,
     ) {
         text.forEachIndexed { i, ch ->

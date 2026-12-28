@@ -63,6 +63,7 @@ import app.bitcall.data.CallEntry
 import app.bitcall.data.CallLogRepo
 import app.bitcall.data.Contact
 import app.bitcall.data.ContactsRepo
+import app.bitcall.data.NumberFinder
 import app.bitcall.data.Phone
 import app.bitcall.data.Settings
 import app.bitcall.telecom.CallManager
@@ -79,6 +80,8 @@ import app.bitcall.game.GameStore
 class MainActivity : ComponentActivity() {
     /** Number handed to us by a tel: link or ACTION_DIAL. */
     private val incomingDial = MutableStateFlow<String?>(null)
+    /** Text pasted, shared or selected in another app, to be searched for phone numbers. */
+    val incomingText = MutableStateFlow<String?>(null)
 
     companion object {
         const val EXTRA_TAB = "tab"
@@ -148,6 +151,10 @@ class MainActivity : ComponentActivity() {
         // This screen is open to every app, so a number handed to it is only ever typed in, never
         // dialled. Our own shortcuts dial through the private CallNumberActivity.
         intent.getStringExtra(EXTRA_NUMBER)?.let { incomingDial.value = it }
+        when (intent.action) {
+            Intent.ACTION_PROCESS_TEXT -> incomingText.value = intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString().orEmpty()
+            Intent.ACTION_SEND -> incomingText.value = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString().orEmpty()
+        }
         intent.getStringExtra(EXTRA_TAB)?.let { requestedTab.value = it }
         intent.data?.let { if (it.scheme == "tel") incomingDial.value = it.schemeSpecificPart }
         setIntent(Intent())
@@ -212,6 +219,22 @@ fun Home(activity: MainActivity, incomingDial: MutableStateFlow<String?>) {
     LaunchedEffect(Unit) {
         incomingDial.collect { n -> if (n != null) { go(Tab.KEYPAD); digits = n; incomingDial.value = null } }
     }
+    // Only ever typed in, never dialled: you see the number before you press call.
+    var foundNumbers by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    LaunchedEffect(Unit) {
+        activity.incomingText.collect { text ->
+            text ?: return@collect
+            activity.incomingText.value = null
+            val found = withContext(Dispatchers.Default) { NumberFinder.find(text) }
+            go(Tab.KEYPAD)
+            when (found.size) {
+                0 -> toast(context, if (text.isBlank()) "Nothing copied yet. Copy a number first." else "No phone number in that text.")
+                1 -> digits = found[0]
+                else -> foundNumbers = ArrayList(found)
+            }
+        }
+    }
+    if (foundNumbers.isNotEmpty()) NumberPicker(foundNumbers, contacts, onDismiss = { foundNumbers = arrayListOf() }) { digits = it; foundNumbers = arrayListOf() }
     LaunchedEffect(Unit) {
         activity.requestedTab.collect { t ->
             Tab.entries.firstOrNull { it.name == t }?.let { go(it) }
@@ -278,7 +301,7 @@ fun Home(activity: MainActivity, incomingDial: MutableStateFlow<String?>) {
         when (t) {
             Tab.KEYPAD -> DialerScreen(
                 digits, { digits = it }, contacts, onChanged = { refresh++ }, missedNew = newMissed, onOpenRecents = { go(Tab.RECENTS) },
-                onOpenRoom = { page = ROOM }, banner = banner,
+                onOpenRoom = { page = ROOM }, onPaste = { activity.incomingText.value = clipboardText(context) }, banner = banner,
                 topBar = { TopBar(starred, onDrive = { Settings.update { it.copy(drivingMode = true) } }, onSettings = { openSettings() }, onInfo = { details = it.id }) { Phone.call(context, it) } },
             )
             Tab.RECENTS -> RecentsScreen(calls, contacts, onChanged = { refresh++ }, onOpen = { details = it })

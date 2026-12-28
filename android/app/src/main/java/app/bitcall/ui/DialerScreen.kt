@@ -2,6 +2,9 @@
 
 package app.bitcall.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -15,6 +18,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -70,7 +74,7 @@ val KEYS = listOf(
 @Composable
 fun DialerScreen(
     digits: String, setDigits: (String) -> Unit, contacts: List<Contact>, onChanged: () -> Unit,
-    missedNew: Int = 0, onOpenRecents: () -> Unit = {}, onOpenRoom: () -> Unit = {},
+    missedNew: Int = 0, onOpenRecents: () -> Unit = {}, onOpenRoom: () -> Unit = {}, onPaste: () -> Unit = {},
     banner: (@Composable () -> Unit)? = null, topBar: @Composable () -> Unit = {},
 ) {
     val p = LocalPalette.current
@@ -99,7 +103,7 @@ fun DialerScreen(
             Column(Modifier.weight(1f)) {
                 World(Modifier.weight(1f), digits, matches, missedNew, onOpenRecents, onOpenRoom, banner, topBar)
                 Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    NumberDisplay(digits, setDigits, startVoice) { adding = true }
+                    NumberDisplay(digits, setDigits, startVoice, onPaste) { adding = true }
                     CallKey(Modifier.fillMaxWidth().height(60.dp), digits, setDigits)
                 }
             }
@@ -114,7 +118,7 @@ fun DialerScreen(
                 World(Modifier.weight(1f), digits, matches, missedNew, onOpenRecents, onOpenRoom, banner, topBar)
                 Box(Modifier.fillMaxWidth().height(ART_PX * 3).background(p.surface2))
                 Column(Modifier.widthIn(max = 640.dp).padding(horizontal = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    NumberDisplay(digits, setDigits, startVoice) { adding = true }
+                    NumberDisplay(digits, setDigits, startVoice, onPaste) { adding = true }
                     Spacer(Modifier.height(8.dp))
                     Keys(key, digits, setDigits) { speedDialFor = it }
                     CallKey(Modifier.padding(top = 8.dp, bottom = 10.dp).fillMaxWidth(0.66f).height(74.dp), digits, setDigits)
@@ -192,12 +196,14 @@ private fun RoomSign(modifier: Modifier, onOpen: () -> Unit) {
     }
 }
 
-/** The green LCD. Empty, it offers voice dial; with a number, add contact on the left and delete on the right. */
+/** The green LCD. Empty, it offers voice dial and paste; with a number, add contact and delete. Hold the number to copy or paste. */
 @Composable
-private fun NumberDisplay(digits: String, setDigits: (String) -> Unit, onVoice: () -> Unit, onAdd: () -> Unit) {
+private fun NumberDisplay(digits: String, setDigits: (String) -> Unit, onVoice: () -> Unit, onPaste: () -> Unit, onAdd: () -> Unit) {
     val p = LocalPalette.current
     val shatter = remember { ShatterState() }
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    var menu by rememberSaveable { mutableStateOf(false) }
     val lit = if (p.dark) Color(0xFF6BEB6E) else Color(0xFFDBFF9E)
     val dim = Color(0xFF6BC9A8)
     Row(
@@ -205,11 +211,17 @@ private fun NumberDisplay(digits: String, setDigits: (String) -> Unit, onVoice: 
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (digits.isEmpty()) PixelIconButton("mic", "Voice dial", onClick = onVoice) else PixelIconButton("person_add", "Add contact", onClick = onAdd)
-        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-            if (digits.isEmpty()) Text("WHO ARE WE CALLING?", style = px(10, dim).copy(shadow = null), maxLines = 1)
+        Box(
+            Modifier.weight(1f).fillMaxHeight().combinedClickable(
+                interactionSource = null, indication = null, onLongClickLabel = "Copy or paste",
+                onLongClick = { if (digits.isEmpty()) onPaste() else menu = true }, onClick = {},
+            ),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (digits.isEmpty()) Text("WHO ARE WE CALLING?", style = px(10, dim).copy(shadow = null), maxLines = 1, overflow = TextOverflow.Ellipsis)
             else DroppingDigits(digits, when { digits.length > 16 -> 10; digits.length > 11 -> 14; else -> 20 }, lit, shatter)
         }
-        if (digits.isEmpty()) Spacer(Modifier.size(48.dp))
+        if (digits.isEmpty()) BigChip("📋 PASTE", onClick = onPaste)
         else Box(
             // Tap deletes one digit, hold clears the lot.
             Modifier.size(52.dp).combinedClickable(role = Role.Button, onLongClickLabel = "Clear number", onLongClick = { setDigits("") }) {
@@ -218,6 +230,44 @@ private fun NumberDisplay(digits: String, setDigits: (String) -> Unit, onVoice: 
             },
             contentAlignment = Alignment.Center,
         ) { PixelIcon("backspace", label = "Delete") }
+    }
+    if (menu) PixelDialog("Number", { menu = false }, icon = "copy", confirm = null) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(digits, style = px(12, p.text))
+            BigChip("📋 COPY NUMBER", modifier = Modifier.fillMaxWidth()) {
+                context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("Phone number", digits))
+                // Android 13 and up shows its own "copied" message.
+                if (android.os.Build.VERSION.SDK_INT < 33) toast(context, "Number copied.")
+                menu = false
+            }
+            BigChip("🔄 PASTE OVER IT", modifier = Modifier.fillMaxWidth()) { menu = false; onPaste() }
+        }
+    }
+}
+
+/** What's on the clipboard, or "" when there's nothing readable. Only call on a tap: Android tells you each time an app looks. */
+internal fun clipboardText(context: Context): String = runCatching {
+    val item = context.getSystemService(ClipboardManager::class.java)?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)
+    (item?.text ?: item?.uri?.takeIf { it.scheme == "tel" }?.schemeSpecificPart)?.toString()
+}.getOrNull().orEmpty()
+
+/** The pasted message had several numbers in it: which one? */
+@Composable
+internal fun NumberPicker(numbers: List<String>, contacts: List<Contact>, onDismiss: () -> Unit, onPick: (String) -> Unit) {
+    val p = LocalPalette.current
+    PixelDialog("Which number?", onDismiss, icon = "keypad", confirm = null) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            numbers.forEach { n ->
+                val key = Phone.key(n.substringBefore(','))
+                val name = remember(n, contacts) { contacts.firstOrNull { c -> c.numbers.any { Phone.key(it) == key } }?.name }
+                PixelButton(p.surface2, Modifier.fillMaxWidth().heightIn(min = 60.dp), onClick = { onPick(n) }) {
+                    Column(Modifier.padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(Phone.pretty(n), style = px(14, onColor(p.surface2)), maxLines = 1)
+                        if (name != null) Text(name, style = px(10, p.dim), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        }
     }
 }
 

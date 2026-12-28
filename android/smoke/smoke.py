@@ -190,6 +190,9 @@ ok("tour shows with SKIP", tour)
 tap(r"^SKIP$"); tap(r"^NOT NOW$")
 shot("keypad")
 
+NUM = r"^\(?403\D*555\D*0123$"  # as typed or prettied
+
+
 def use():
     for tab in ("RECENTS", "PEOPLE", "VMAIL"):
         ok(f"open {tab}", tap(f"^{tab}$"))
@@ -227,6 +230,33 @@ def use():
     shot("rotated-keypad")
     ok("sideways keypad still has CALL", find(r"^Call$") or find(r"^RECENTS$"))
     sh("settings put system user_rotation 0"); time.sleep(2)
+
+    # A number out of a message: shared or selected text, then copy and paste on the keypad.
+    def send(action, extra, text):
+        sh(f"am start -n {PKG}/.ui.MainActivity -a android.intent.action.{action} -t text/plain --es android.intent.extra.{extra} '{text}'"); time.sleep(3)
+
+    home(); tap("^KEYPAD$"); shot("paste-button")
+    ok("keypad has PASTE", find(r"^PASTE$"))
+    send("SEND", "TEXT", "Hey its Dave, call me at (403) 555-0123 after 5pm")
+    shot("shared-number")
+    ok("a shared message puts its number on the keypad", find(NUM), [k for k, _ in nodes()][:12])
+    ok("and does not dial it", not calls(), calls())
+    p = find(NUM)
+    if p:
+        sh(f"input swipe {p[0]} {p[1]} {p[0]} {p[1]} 900"); time.sleep(1.5)
+    shot("number-menu")
+    ok("hold the number, COPY", tap(r"^COPY NUMBER$"))
+    d = find(r"^Delete$")
+    if d:
+        sh(f"input swipe {d[0]} {d[1]} {d[0]} {d[1]} 900"); time.sleep(1.5)
+    ok("hold delete clears it", not find(NUM))
+    ok("PASTE brings it back", tap(r"^PASTE$", 2) and find(NUM)); shot("pasted")
+    send("PROCESS_TEXT", "PROCESS_TEXT", "Cell 555-123-0002, work 780-555-0199")
+    shot("which-number")
+    ok("two numbers: asks which", find(r"WHICH NUMBER") and find(r"^Grandma Rose$"))
+    ok("picking one types it in", tap(r"780.*0199", 2) and find(r"^780\D*555\D*0199$")); shot("picked")
+    send("SEND", "TEXT", "see you at 5:30")
+    ok("no number: keeps what was there", find(r"^780\D*555\D*0199$"))
 
     # Another app must not be able to dial through us.
     sh(f"am start -n {PKG}/.ui.MainActivity -a app.bitcall.CALL_NUMBER --es number 5551230004"); time.sleep(3)

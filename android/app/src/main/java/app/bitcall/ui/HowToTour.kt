@@ -48,6 +48,7 @@ private val STEPS = listOf(
     TourStep("HI, I'M BIT!", "Welcome! Want a quick look around?", "wave", listOf(
         "phone" to "Type a number, or letters: 6-6-6 finds MOM.",
         "mic" to "Tap the microphone and say \"Call Mom\".",
+        "copy" to "Copied a text with a number in it? Tap PASTE.",
         "keypad" to "Hold 1 for voicemail. Hold 2 to 9 for speed dial.",
     )),
     TourStep("YOUR CALLS", "Swipe a call! It's fun.", "idle", listOf(

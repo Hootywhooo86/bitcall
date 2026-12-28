@@ -2,7 +2,6 @@ package app.bitcall.ui
 
 import android.app.DownloadManager
 import android.app.NotificationManager
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.media.RingtoneManager
@@ -860,9 +859,8 @@ private fun CloudBoostPanel() {
     )
     Chips {
         BigChip("📋 PASTE") {
-            val clip = context.getSystemService(ClipboardManager::class.java)?.primaryClip
-            val text = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()?.trim()
-            if (text.isNullOrEmpty()) toast(context, "Nothing copied yet.") else keyText = text
+            val text = clipboardText(context).trim()
+            if (text.isEmpty()) toast(context, "Nothing copied yet.") else keyText = text
         }
         BigChip("💾 SAVE KEY", keyText.isNotBlank(), enabled = keyText.isNotBlank()) {
             val k = keyText
