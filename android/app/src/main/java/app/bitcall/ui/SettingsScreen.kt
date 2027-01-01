@@ -406,7 +406,7 @@ private fun SoundsPanel() {
     val scope = rememberCoroutineScope()
     var phoneTone by remember { mutableStateOf<android.media.Ringtone?>(null) }
     DisposableEffect(Unit) { onDispose { phoneTone?.stop() } }
-    fun chip(i: Int) = scope.launch(Dispatchers.Default) { ChipSound.preview(i) }
+    fun chip(i: Int) = scope.launch(Dispatchers.Default) { ChipSound.preview(context, i) }
     Toggle("Keypad sounds", "Every key plays its own chiptune note", s.keySounds) { b, v -> b.copy(keySounds = v) }
     Toggle("Chiptune ringtone", "Off means your phone's own ringtone", s.chipRingtone) { b, v -> b.copy(chipRingtone = v) }
     if (s.chipRingtone) {
@@ -425,6 +425,16 @@ private fun SoundsPanel() {
                 }
                 phoneTone = tone
                 if (tone == null) toast(context, "Your phone has no ringtone set.") else { delay(5000); tone.stop() }
+            }
+        }
+    }
+    Chips {
+        BigChip("RING VOLUME") {
+            // Same volume, but shows the phone's own ring slider.
+            runCatching {
+                context.getSystemService(android.media.AudioManager::class.java).adjustStreamVolume(
+                    android.media.AudioManager.STREAM_RING, android.media.AudioManager.ADJUST_SAME, android.media.AudioManager.FLAG_SHOW_UI,
+                )
             }
         }
     }

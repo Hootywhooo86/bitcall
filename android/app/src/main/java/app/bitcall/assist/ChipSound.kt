@@ -1,7 +1,10 @@
 package app.bitcall.assist
 
+import android.app.NotificationManager
+import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioTrack
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
@@ -24,6 +27,23 @@ object ChipSound {
             // Quantise to 4-bit steps for an authentic crunchy NES-style edge.
             val v = ((if (on) 1.0 else -1.0) * volume * env * 8).toInt() / 8.0
             (v * Short.MAX_VALUE).toInt().toShort()
+        }
+    }
+
+    /**
+     * One ringtone note, as loud as the phone can play it. Small speakers hardly carry low notes, so
+     * the octave above (and for deep notes the one above that) is mixed in, then cut off at the top.
+     */
+    internal fun ringNote(freq: Double, ms: Int): ShortArray {
+        val n = RATE * ms / 1000
+        val fadeOut = n / 8
+        fun wave(i: Int, f: Double): Double { val p = RATE / f; return if (i % p < p / 2) 1.0 else -1.0 }
+        return ShortArray(n) { i ->
+            val mix = 0.5 * wave(i, freq) + 0.6 * wave(i, freq * 2) + (if (freq < 500) 0.6 * wave(i, freq * 4) else 0.0)
+            val env = if (i > n - fadeOut) (n - i).toDouble() / fadeOut else 1.0
+            // The same crunchy 4-bit steps as [square].
+            val v = Math.round(mix.coerceIn(-0.95, 0.95) * env * 8) / 8.0
+            (v * 0.98 * Short.MAX_VALUE).toInt().toShort()
         }
     }
 
@@ -112,9 +132,9 @@ object ChipSound {
     private val tunes = ConcurrentHashMap<Int, ShortArray>()
 
     /** The sound data for a tune; worked out once, then remembered, so ringing starts at once. */
-    private fun tunePcm(tune: Int): ShortArray = tunes.getOrPut(Math.floorMod(tune, TUNES.size)) {
+    internal fun tunePcm(tune: Int): ShortArray = tunes.getOrPut(Math.floorMod(tune, TUNES.size)) {
         join(TUNES[Math.floorMod(tune, TUNES.size)].second.map { (f, ms) ->
-            if (f == 0.0) ShortArray(RATE * ms / 1000) else square(f, ms, 0.4, 0.25)
+            if (f == 0.0) ShortArray(RATE * ms / 1000) else ringNote(f, ms)
         })
     }
 
@@ -131,12 +151,19 @@ object ChipSound {
     private val player = Executors.newSingleThreadExecutor()
     @Volatile private var previewing: AudioTrack? = null
 
-    /** Plays a tune once (the contact screen's ▶ preview); a new preview replaces the last one. */
-    fun preview(tune: Int) {
+    /**
+     * Plays a tune once, as loud as a real call would ring; a new preview replaces the last one.
+     * With the ringer off or Do Not Disturb on that would be silent, so then it uses the media volume.
+     */
+    fun preview(context: Context, tune: Int) {
+        val app = context.applicationContext
         player.execute {
             stopPreview()
             runCatching {
-                previewing = track(tunePcm(tune), AudioAttributes.USAGE_ASSISTANCE_SONIFICATION).also { it.play() }
+                val rings = app.getSystemService(AudioManager::class.java).ringerMode == AudioManager.RINGER_MODE_NORMAL &&
+                    app.getSystemService(NotificationManager::class.java).currentInterruptionFilter == NotificationManager.INTERRUPTION_FILTER_ALL
+                val usage = if (rings) AudioAttributes.USAGE_NOTIFICATION_RINGTONE else AudioAttributes.USAGE_MEDIA
+                previewing = track(tunePcm(tune), usage).also { it.play() }
             }
         }
     }

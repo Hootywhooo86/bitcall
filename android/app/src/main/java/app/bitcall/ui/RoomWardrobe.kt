@@ -44,6 +44,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
@@ -130,6 +131,7 @@ private fun Mirror(save: GameSave, item: ShopItem?, modifier: Modifier) {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Deal(save: GameSave, item: ShopItem?, onAction: (String) -> Unit) {
+    val context = LocalContext.current
     val p = LocalPalette.current
     val scope = rememberCoroutineScope()
     Card(Modifier.fillMaxWidth()) {
@@ -154,7 +156,7 @@ private fun Deal(save: GameSave, item: ShopItem?, onAction: (String) -> Unit) {
                 Text(note, style = px(10, p.dim))
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (item.type == ItemType.TUNE) PixelButton(p.surface2, Modifier.heightIn(min = 52.dp), onClick = { scope.launch(Dispatchers.Default) { ChipSound.preview(item.ref.toInt()) } }) {
+                if (item.type == ItemType.TUNE) PixelButton(p.surface2, Modifier.heightIn(min = 52.dp), onClick = { scope.launch(Dispatchers.Default) { ChipSound.preview(context, item.ref.toInt()) } }) {
                     Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) { PixelIcon("play"); Text("HEAR", style = px(11, p.text)) }
                 }
                 when {

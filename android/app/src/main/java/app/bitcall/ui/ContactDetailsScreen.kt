@@ -262,10 +262,11 @@ private fun History(history: List<CallEntry>) {
 private fun Style(name: String) {
     val s = LocalBitSettings.current
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     val tune = s.contactTunes[name]?.takeIf { it in ChipSound.TUNES.indices }
     fun pick(i: Int?) {
         Settings.update { it.copy(contactTunes = if (i == null) it.contactTunes - name else it.contactTunes + (name to i)) }
-        if (i != null) scope.launch(Dispatchers.Default) { ChipSound.preview(i) }
+        if (i != null) scope.launch(Dispatchers.Default) { ChipSound.preview(context, i) }
     }
     SectionTitle("Ringtone")
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
